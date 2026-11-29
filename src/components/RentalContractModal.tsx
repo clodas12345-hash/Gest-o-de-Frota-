@@ -7,7 +7,7 @@ import { DriverVistoriaForm } from './DriverVistoriaForm';
 import { getPublicWebBaseUrl } from './VehicleCard';
 import { encodeVistoriaParams } from '../utils/vistoriaUrl';
 import { buildContactFromVehicle, syncDriverToDevicePhonebook } from '../utils/agendaSync';
-import { parseWeekdayFromDueDay, syncVehiclePaymentsOnCadastroChange } from '../utils/paymentSchedule';
+import { parseWeekdayFromDueDay, resolveVehiclePaymentDayOfWeek, syncVehiclePaymentsOnCadastroChange } from '../utils/paymentSchedule';
 import { Capacitor } from '@capacitor/core';
 import CurrencyInput from './CurrencyInput';
 import { 
@@ -380,7 +380,8 @@ export const RentalContractModal: React.FC<RentalContractModalProps> = ({
     const updatedVehicle = syncVehiclePaymentsOnCadastroChange(
       rawUpdatedVehicle,
       new Date().getMonth(),
-      new Date().getFullYear()
+      new Date().getFullYear(),
+      { previousPaymentDayOfWeek: resolveVehiclePaymentDayOfWeek(currentVeh) }
     );
 
     onUpdateVehicle(updatedVehicle);
@@ -831,7 +832,8 @@ Isso é fundamental para a vinculação correta do veículo. Qualquer dúvida es
           documents: [newDoc, ...existingDocs]
         },
         new Date().getMonth(),
-        new Date().getFullYear()
+        new Date().getFullYear(),
+        { previousPaymentDayOfWeek: resolveVehiclePaymentDayOfWeek(currentVehicle) }
       );
 
       onUpdateVehicle(updatedVehicle);

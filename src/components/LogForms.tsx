@@ -1462,7 +1462,12 @@ export function LogForms({
         ? syncVehiclePaymentsOnCadastroChange(
             vehicleData,
             new Date().getMonth(),
-            new Date().getFullYear()
+            new Date().getFullYear(),
+            {
+              previousPaymentDayOfWeek: vehicleToEdit
+                ? resolveVehiclePaymentDayOfWeek(vehicleToEdit)
+                : null,
+            }
           )
         : vehicleData;
 

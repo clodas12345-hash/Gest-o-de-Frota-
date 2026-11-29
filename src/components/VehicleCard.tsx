@@ -618,29 +618,37 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [newPaymentAmount, setNewPaymentAmount] = useState<number>(0);
   const [paymentViewFilter, setPaymentViewFilter] = useState<'current' | 'all'>('current');
 
-  // Payment WhatsApp Reminder State
-  const [showPaymentWhatsApp, setShowPaymentWhatsApp] = useState(false);
-  const [paymentWhatsAppType, setPaymentWhatsAppType] = useState<WhatsAppTemplateKey>('lembrete');
-  const [paymentWhatsAppPhone, setPaymentWhatsAppPhone] = useState(() => vehicle.driverPhone || '');
-  const [paymentWhatsAppAmount, setPaymentWhatsAppAmount] = useState<number>(() => vehicle.valorSemanal || vehicle.valorRecebido || 0);
-  const [paymentWhatsAppDueDate, setPaymentWhatsAppDueDate] = useState<string>(() => {
-    const payments = vehicle.weeklyPayments || [];
-    const todayIso = new Date().toISOString().split('T')[0];
+  const getNextTargetPendingPayment = (targetVehicle: Vehicle = vehicle): WeeklyPayment | undefined => {
+    const payments = targetVehicle.weeklyPayments || [];
+    const nowLocal = new Date();
+    const todayIso = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
     const pendingPayments = payments.filter(
       (p) => !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p)
     );
     const latestPendingUpToToday = pendingPayments
       .filter((p) => p.date <= todayIso)
       .sort((a, b) => b.date.localeCompare(a.date))[0];
-    if (latestPendingUpToToday) {
-      return latestPendingUpToToday.date;
-    }
+    if (latestPendingUpToToday) return latestPendingUpToToday;
+
     const nextFuturePending = pendingPayments
       .filter((p) => p.date > todayIso)
       .sort((a, b) => a.date.localeCompare(b.date))[0];
-    if (nextFuturePending) {
-      return nextFuturePending.date;
-    }
+    return nextFuturePending;
+  };
+
+  // Payment WhatsApp Reminder State
+  const [showPaymentWhatsApp, setShowPaymentWhatsApp] = useState(false);
+  const [paymentWhatsAppType, setPaymentWhatsAppType] = useState<WhatsAppTemplateKey>('lembrete');
+  const [paymentWhatsAppPhone, setPaymentWhatsAppPhone] = useState(() => vehicle.driverPhone || '');
+  const [paymentWhatsAppAmount, setPaymentWhatsAppAmount] = useState<number>(() => {
+    const nextTarget = getNextTargetPendingPayment(vehicle);
+    return nextTarget?.amount || vehicle.valorSemanal || vehicle.valorRecebido || 0;
+  });
+  const [paymentWhatsAppDueDate, setPaymentWhatsAppDueDate] = useState<string>(() => {
+    const payments = vehicle.weeklyPayments || [];
+    const todayIso = new Date().toISOString().split('T')[0];
+    const nextTarget = getNextTargetPendingPayment(vehicle);
+    if (nextTarget) return nextTarget.date;
     const pastOrTodayPaid = payments
       .filter((p) => isWeeklyPaymentPaid(p) && p.date <= todayIso)
       .sort((a, b) => b.date.localeCompare(a.date));
@@ -762,7 +770,7 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
           !isNaN(pDateObj.getTime()) &&
           ((pDateObj.getFullYear() === selYear && getWeekNumber(pDateObj) === selWeek) ||
             (pDateObj.getFullYear() === targetAnchorYear && getWeekNumber(pDateObj) === targetAnchorWeek));
-        if (isAuto && sameWeekAsPaid) {
+        if (isAuto && !p.isProportional && sameWeekAsPaid) {
           return acc;
         }
         if (isAuto && p.date < (targetAnchorDate < selectedDate ? targetAnchorDate : selectedDate)) {
@@ -1546,7 +1554,13 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
           [field]: val,
         },
         currentMonth,
-        currentYear
+        currentYear,
+        {
+          previousPaymentDayOfWeek:
+            field === 'paymentDayOfWeek' || field === 'dueDay'
+              ? resolveVehiclePaymentDayOfWeek(vehicle)
+              : undefined,
+        }
       );
       onUpdateVehicle(updated);
       return;
@@ -1637,7 +1651,18 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     const currentPayments = vehicle.weeklyPayments || [];
     onUpdateVehicle({
       ...vehicle,
-      weeklyPayments: currentPayments.map((p) => p.id === paymentId ? { ...p, amount: newAmount, isManualAmount: true } : p),
+      weeklyPayments: currentPayments.map((p) =>
+        p.id === paymentId
+          ? {
+              ...p,
+              amount: newAmount,
+              isManualAmount: true,
+              isProportional: undefined,
+              proportionalDays: undefined,
+              proportionalBaseDate: undefined,
+            }
+          : p
+      ),
     });
   };
 
@@ -2693,6 +2718,11 @@ _Enviado via sistema de gestão de frota._`;
                     setActiveTab('pagamentos');
                     setShowPaymentWhatsApp(true);
                     setShowAddPayment(false);
+                    const nextTarget = getNextTargetPendingPayment(vehicle);
+                    const targetAmt = nextTarget?.amount || vehicle.valorSemanal || paymentWhatsAppAmount || vehicle.valorRecebido || 0;
+                    const targetDueDate = nextTarget?.date || paymentWhatsAppDueDate;
+                    setPaymentWhatsAppAmount(targetAmt);
+                    setPaymentWhatsAppDueDate(targetDueDate);
                     const type = paymentWhatsAppType;
                     const rawTpl = localStorage.getItem(`fleet_payment_msg_${type}`) || DEFAULT_PAYMENT_TEMPLATES[type];
                     const text = formatPaymentTemplateText(
@@ -2701,8 +2731,8 @@ _Enviado via sistema de gestão de frota._`;
                       vehicle.brand || '',
                       vehicle.model || '',
                       vehicle.plate || '',
-                      vehicle.valorSemanal || paymentWhatsAppAmount || vehicle.valorRecebido || 0,
-                      paymentWhatsAppDueDate,
+                      targetAmt,
+                      targetDueDate,
                       undefined,
                       vehicle.id,
                       undefined,
@@ -2719,31 +2749,44 @@ _Enviado via sistema de gestão de frota._`;
                 </button>
 
                 {/* #2 Botão Pagamento Rápido */}
-                {(vehicle.valorSemanal || vehicle.valorRecebido > 0) && (
-                  <button
-                    type="button"
-                    disabled={alreadyPaid}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (alreadyPaid) return;
-                      const quickAmt = vehicle.valorSemanal || vehicle.valorRecebido || 0;
-                      if (quickAmt <= 0) return;
-                      const now = new Date();
-                      const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-                      setPaymentConfirmModal({
-                        type: 'weekly',
-                        title: 'Confirmar Pagamento Semanal',
-                        amount: quickAmt,
-                        initialDate: todayLocal,
-                      });
-                    }}
-                    className={`text-[10px] text-amber-300 hover:text-slate-950 bg-amber-500/15 hover:bg-amber-400 border border-amber-500/30 px-2 py-0.5 rounded font-bold transition-all flex items-center gap-1 cursor-pointer shadow-xs shrink-0 ${alreadyPaid ? 'opacity-50 cursor-not-allowed' : ''}`}
-                    title={alreadyPaid ? "Pagamento semanal já confirmado" : "Escolher a data no calendário e confirmar pagamento semanal"}
-                  >
-                    <Check className="w-3 h-3" />
-                    <span>{alreadyPaid ? 'Confirmado' : `Confirmar Semanal (R$ ${(vehicle.valorSemanal || vehicle.valorRecebido || 0).toLocaleString('pt-BR')})`}</span>
-                  </button>
-                )}
+                {(() => {
+                  const nextTarget = getNextTargetPendingPayment(vehicle);
+                  const quickDisplayAmt = nextTarget?.amount || vehicle.valorSemanal || vehicle.valorRecebido || 0;
+                  if (!(vehicle.valorSemanal || vehicle.valorRecebido > 0 || nextTarget)) return null;
+                  return (
+                    <button
+                      type="button"
+                      disabled={alreadyPaid}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (alreadyPaid) return;
+                        if (quickDisplayAmt <= 0) return;
+                        const now = new Date();
+                        const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                        setPaymentConfirmModal({
+                          type: 'weekly',
+                          title: nextTarget?.isProportional
+                            ? `Confirmar Pagamento Proporcional (${nextTarget.proportionalDays}d)`
+                            : 'Confirmar Pagamento Semanal',
+                          amount: quickDisplayAmt,
+                          paymentId: nextTarget?.id,
+                          initialDate: todayLocal,
+                        });
+                      }}
+                      className={`text-[10px] text-amber-300 hover:text-slate-950 bg-amber-500/15 hover:bg-amber-400 border border-amber-500/30 px-2 py-0.5 rounded font-bold transition-all flex items-center gap-1 cursor-pointer shadow-xs shrink-0 ${alreadyPaid ? 'opacity-50 cursor-not-allowed' : ''}`}
+                      title={alreadyPaid ? "Pagamento semanal já confirmado" : "Escolher a data no calendário e confirmar pagamento semanal"}
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>
+                        {alreadyPaid
+                          ? 'Confirmado'
+                          : nextTarget?.isProportional
+                          ? `Confirmar Prop. (${nextTarget.proportionalDays}d: R$ ${quickDisplayAmt.toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`
+                          : `Confirmar Semanal (R$ ${quickDisplayAmt.toLocaleString('pt-BR')})`}
+                      </span>
+                    </button>
+                  );
+                })()}
 
                 {/* #3 Botão Confirmar Próxima Promessa de Caução */}
                 {nextPendingPromise && (
@@ -4603,6 +4646,13 @@ _Enviado via sistema de gestão de frota._`;
                       setIsRequestingNewVistoria(false);
                       setSharingVistoria(null);
                       if (nextState) {
+                        const nextTarget = getNextTargetPendingPayment(vehicle);
+                        const targetAmount = nextTarget?.amount || paymentWhatsAppAmount || vehicle.valorSemanal || vehicle.valorRecebido || 0;
+                        const targetDueDate = nextTarget?.date || paymentWhatsAppDueDate;
+                        if (nextTarget) {
+                          setPaymentWhatsAppAmount(nextTarget.amount);
+                          setPaymentWhatsAppDueDate(nextTarget.date);
+                        }
                         const type = paymentWhatsAppType;
                         const rawTpl = localStorage.getItem(`fleet_payment_msg_${type}`) || DEFAULT_PAYMENT_TEMPLATES[type];
                         const text = formatPaymentTemplateText(
@@ -4611,8 +4661,8 @@ _Enviado via sistema de gestão de frota._`;
                           vehicle.brand || '',
                           vehicle.model || '',
                           vehicle.plate || '',
-                          paymentWhatsAppAmount || vehicle.valorRecebido || 0,
-                          paymentWhatsAppDueDate,
+                          targetAmount,
+                          targetDueDate,
                           undefined,
                           vehicle.id,
                           undefined,
@@ -4687,6 +4737,7 @@ _Enviado via sistema de gestão de frota._`;
                           const val = e.target.value;
                           if (val === '') return;
                           const dayNum = Number(val);
+                          const previousPaymentDayOfWeek = resolveVehiclePaymentDayOfWeek(vehicle);
                           const syncedVehicle = syncVehiclePaymentsOnCadastroChange(
                             {
                               ...vehicle,
@@ -4694,8 +4745,14 @@ _Enviado via sistema de gestão de frota._`;
                               dueDay: getDueDayTextFromWeekday(dayNum),
                             },
                             currentMonth,
-                            currentYear
+                            currentYear,
+                            { previousPaymentDayOfWeek }
                           );
+                          const nextTarget = getNextTargetPendingPayment(syncedVehicle);
+                          if (nextTarget) {
+                            setPaymentWhatsAppAmount(nextTarget.amount);
+                            setPaymentWhatsAppDueDate(nextTarget.date);
+                          }
                           onUpdateVehicle(syncedVehicle);
                         }}
                         className="bg-neutral-900 border border-white/10 text-gray-200 rounded px-2 py-0.5 text-[10px] font-semibold cursor-pointer focus:outline-hidden focus:border-blue-500"
@@ -5396,6 +5453,18 @@ _Enviado via sistema de gestão de frota._`;
                                 {isRetro && (
                                   <span className="text-[9px] bg-purple-500/20 text-purple-300 border border-purple-500/30 px-1.5 py-0.2 rounded font-mono font-bold flex items-center gap-1">
                                     <span>Retroativo ({monthYearStr})</span>
+                                  </span>
+                                )}
+                                {p.isProportional && p.proportionalDays && (
+                                  <span
+                                    className="text-[9px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-1.5 py-0.2 rounded font-bold"
+                                    title={
+                                      p.proportionalBaseDate
+                                        ? `Cobrança proporcional de ${p.proportionalDays} dia(s) (${new Date(p.proportionalBaseDate + 'T12:00:00').toLocaleDateString('pt-BR')} até ${new Date(p.date + 'T12:00:00').toLocaleDateString('pt-BR')})`
+                                        : `Cobrança proporcional de ${p.proportionalDays} dia(s)`
+                                    }
+                                  >
+                                    Proporcional ({p.proportionalDays}d)
                                   </span>
                                 )}
                               </div>

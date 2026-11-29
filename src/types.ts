@@ -8,6 +8,9 @@ export interface WeeklyPayment {
   isManualAmount?: boolean;
   paidInPreviousContract?: boolean;
   scheduledDate?: string;
+  isProportional?: boolean;
+  proportionalDays?: number;
+  proportionalBaseDate?: string;
 }
 
 export function isWeeklyPaymentPreviousContract(

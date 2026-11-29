@@ -1807,7 +1807,9 @@ export default function App() {
         const preservedVehicle = preserveVehicleTires(existingPrev, vehicle, true);
         const archivedVehicle = archivePreviousDriverIfChanged(existingPrev, preservedVehicle);
         const syncedVehicle = isVehicleRented(archivedVehicle)
-          ? syncVehiclePaymentsOnCadastroChange(archivedVehicle, selectedMonth, selectedYear)
+          ? syncVehiclePaymentsOnCadastroChange(archivedVehicle, selectedMonth, selectedYear, {
+              previousPaymentDayOfWeek: resolveVehiclePaymentDayOfWeek(existingPrev),
+            })
           : archivedVehicle;
         nextVehicles = prev.map((v) => (v.id === vehicle.id ? syncedVehicle : v));
       } else {
@@ -1893,7 +1895,9 @@ export default function App() {
       )
     );
     const finalVehicle = (cadastroScheduleChanged && isVehicleRented(archivedVehicle))
-      ? syncVehiclePaymentsOnCadastroChange(archivedVehicle, selectedMonth, selectedYear)
+      ? syncVehiclePaymentsOnCadastroChange(archivedVehicle, selectedMonth, selectedYear, {
+          previousPaymentDayOfWeek: prevVehicle ? resolveVehiclePaymentDayOfWeek(prevVehicle) : null,
+        })
       : archivedVehicle;
     setVehicles((prev) => prev.map((v) => (v.id === vehicle.id ? finalVehicle : v)));
 
