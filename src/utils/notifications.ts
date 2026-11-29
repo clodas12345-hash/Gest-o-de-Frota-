@@ -33,7 +33,8 @@ export type NotificationEventKey =
   | 'backup_completed'
   | 'fipe_updated'
   | 'fipe_monthly_sync'
-  | 'custom_reminder';
+  | 'custom_reminder'
+  | 'toll_monthly_reminder';
 
 export interface NotificationOptionDefinition {
   key: NotificationEventKey;
@@ -270,6 +271,15 @@ export const NOTIFICATION_OPTIONS: NotificationOptionDefinition[] = [
     category: 'Operação e Sistema',
     sampleTitle: '📌 Lembrete: Tarefa Agendada',
     sampleBody: 'Você tem um lembrete pendente na sua lista da frota.'
+  },
+  {
+    key: 'toll_monthly_reminder',
+    number: 25,
+    title: 'Cobrança de Pedágio / Tag (Último Dia do Mês)',
+    description: 'Notificação automática todo último dia do mês lembrando de cobrar o valor de pedágio/tag dos motoristas.',
+    category: 'Financeiro e Pagamentos',
+    sampleTitle: '🛣️ Último Dia do Mês: Cobrar Pedágio / Tag',
+    sampleBody: 'Hoje é o último dia do mês! Lembre-se de conferir e cobrar o pedágio/tag utilizado pelos motoristas da frota.'
   }
 ];
 
@@ -301,7 +311,8 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: Record<NotificationEventKey, bool
   backup_completed: true,
   fipe_updated: true,
   fipe_monthly_sync: true,
-  custom_reminder: true
+  custom_reminder: true,
+  toll_monthly_reminder: true
 };
 
 export function getNotificationPreferences(): Record<NotificationEventKey, boolean> {
@@ -903,4 +914,49 @@ export async function scheduleCustomReminderNotification(reminder: {
   }
 }
 
+export const TOLL_REMINDER_NOTIFICATION_ID = 888901;
 
+export function isLastDayOfMonth(date: Date = new Date()): boolean {
+  const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  return date.getDate() === lastDay;
+}
+
+export function getNextMonthEndNotificationDate(fromDate: Date = new Date()): Date {
+  const year = fromDate.getFullYear();
+  const month = fromDate.getMonth();
+  const lastDayThisMonth = new Date(year, month + 1, 0).getDate();
+  const targetThisMonth = new Date(year, month, lastDayThisMonth, 9, 0, 0, 0);
+  if (targetThisMonth.getTime() > fromDate.getTime() + 5000) {
+    return targetThisMonth;
+  }
+  const lastDayNextMonth = new Date(year, month + 2, 0).getDate();
+  return new Date(year, month + 1, lastDayNextMonth, 9, 0, 0, 0);
+}
+
+export async function scheduleMonthEndTollNotification(): Promise<void> {
+  const existingTimer = activeWebScheduledTimers.get(TOLL_REMINDER_NOTIFICATION_ID);
+  if (existingTimer) {
+    window.clearTimeout(existingTimer);
+    activeWebScheduledTimers.delete(TOLL_REMINDER_NOTIFICATION_ID);
+  }
+
+  if (!isNotificationEventEnabled('toll_monthly_reminder')) {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await LocalNotifications.cancel({ notifications: [{ id: TOLL_REMINDER_NOTIFICATION_ID }] });
+      } catch (err) {
+        console.warn('Erro ao cancelar notificação mensal de pedágio/tag:', err);
+      }
+    }
+    return;
+  }
+
+  const targetDate = getNextMonthEndNotificationDate(new Date());
+  await scheduleAppNotification('🛣️ Último Dia do Mês: Cobrar Pedágio / Tag', {
+    id: TOLL_REMINDER_NOTIFICATION_ID,
+    at: targetDate,
+    body: 'Hoje é o último dia do mês! Lembre-se de conferir o extrato e cobrar o pedágio/tag utilizado pelos motoristas da frota.',
+    eventKey: 'toll_monthly_reminder',
+    extra: { type: 'toll_monthly_reminder' }
+  });
+}

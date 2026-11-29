@@ -2704,7 +2704,10 @@ _Enviado via sistema de gestão de frota._`;
                       vehicle.valorSemanal || paymentWhatsAppAmount || vehicle.valorRecebido || 0,
                       paymentWhatsAppDueDate,
                       undefined,
-                      vehicle.id
+                      vehicle.id,
+                      undefined,
+                      undefined,
+                      { templateKey: type }
                     );
                     setCustomPaymentMsgText(text);
                   }}
@@ -4611,7 +4614,10 @@ _Enviado via sistema de gestão de frota._`;
                           paymentWhatsAppAmount || vehicle.valorRecebido || 0,
                           paymentWhatsAppDueDate,
                           undefined,
-                          vehicle.id
+                          vehicle.id,
+                          undefined,
+                          undefined,
+                          { templateKey: type }
                         );
                         setCustomPaymentMsgText(text);
                       }
@@ -4749,7 +4755,10 @@ _Enviado via sistema de gestão de frota._`;
                             paymentWhatsAppAmount || vehicle.valorRecebido || 0,
                             paymentWhatsAppDueDate,
                             undefined,
-                            vehicle.id
+                            vehicle.id,
+                            undefined,
+                            undefined,
+                            { templateKey: 'lembrete' }
                           );
                           setCustomPaymentMsgText(text);
                         }}
@@ -4777,7 +4786,10 @@ _Enviado via sistema de gestão de frota._`;
                             paymentWhatsAppAmount || vehicle.valorRecebido || 0,
                             paymentWhatsAppDueDate,
                             undefined,
-                            vehicle.id
+                            vehicle.id,
+                            undefined,
+                            undefined,
+                            { templateKey: 'hoje' }
                           );
                           setCustomPaymentMsgText(text);
                         }}
@@ -4805,7 +4817,10 @@ _Enviado via sistema de gestão de frota._`;
                             paymentWhatsAppAmount || vehicle.valorRecebido || 0,
                             paymentWhatsAppDueDate,
                             undefined,
-                            vehicle.id
+                            vehicle.id,
+                            undefined,
+                            undefined,
+                            { templateKey: 'atrasado' }
                           );
                           setCustomPaymentMsgText(text);
                         }}
@@ -4840,7 +4855,9 @@ _Enviado via sistema de gestão de frota._`;
                             paymentWhatsAppDueDate,
                             undefined,
                             vehicle.id,
-                            calculatedJuros
+                            calculatedJuros,
+                            diasAtraso,
+                            { templateKey: 'atrasado_com_juros' }
                           );
                           setCustomPaymentMsgText(text);
                         }}
@@ -4868,7 +4885,10 @@ _Enviado via sistema de gestão de frota._`;
                             paymentWhatsAppAmount || vehicle.valorRecebido || 0,
                             paymentWhatsAppDueDate,
                             undefined,
-                            vehicle.id
+                            vehicle.id,
+                            undefined,
+                            undefined,
+                            { templateKey: 'bloqueado' }
                           );
                           setCustomPaymentMsgText(text);
                         }}
@@ -4897,7 +4917,10 @@ _Enviado via sistema de gestão de frota._`;
                             paymentWhatsAppAmount || vehicle.valorSemanal || vehicle.valorRecebido || 0,
                             renewalDate,
                             undefined,
-                            vehicle.id
+                            vehicle.id,
+                            undefined,
+                            undefined,
+                            { templateKey: 'renovacao' }
                           );
                           setCustomPaymentMsgText(text);
                         }}
@@ -4964,7 +4987,9 @@ _Enviado via sistema de gestão de frota._`;
                               paymentWhatsAppDueDate,
                               undefined,
                               vehicle.id,
-                              calculatedJuros
+                              calculatedJuros,
+                              diasAtraso,
+                              { templateKey: paymentWhatsAppType }
                             );
                             setCustomPaymentMsgText(text);
                           }}
@@ -5000,7 +5025,9 @@ _Enviado via sistema de gestão de frota._`;
                                   paymentWhatsAppDueDate,
                                   undefined,
                                   vehicle.id,
-                                  calculatedJuros
+                                  calculatedJuros,
+                                  diasAtraso,
+                                  { templateKey: paymentWhatsAppType }
                                 );
                                 setCustomPaymentMsgText(text);
                               }}
@@ -5033,7 +5060,9 @@ _Enviado via sistema de gestão de frota._`;
                                   paymentWhatsAppDueDate,
                                   undefined,
                                   vehicle.id,
-                                  calculatedJuros
+                                  calculatedJuros,
+                                  diasAtraso,
+                                  { templateKey: paymentWhatsAppType }
                                 );
                                 setCustomPaymentMsgText(text);
                               }}
@@ -5066,7 +5095,9 @@ _Enviado via sistema de gestão de frota._`;
                                   paymentWhatsAppDueDate,
                                   undefined,
                                   vehicle.id,
-                                  calculatedJuros
+                                  calculatedJuros,
+                                  newDias,
+                                  { templateKey: paymentWhatsAppType }
                                 );
                                 setCustomPaymentMsgText(text);
                               }}
@@ -5103,7 +5134,9 @@ _Enviado via sistema de gestão de frota._`;
                             newDate,
                             undefined,
                             vehicle.id,
-                            calculatedJuros
+                            calculatedJuros,
+                            diasAtraso,
+                            { templateKey: paymentWhatsAppType }
                           );
                           setCustomPaymentMsgText(text);
                         }}

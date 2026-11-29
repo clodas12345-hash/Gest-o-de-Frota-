@@ -1650,7 +1650,8 @@ export function SettingsModal({
                     undefined,
                     vehicles[0]?.id,
                     65,
-                    3
+                    3,
+                    { templateKey: waSubKey }
                   )}
                 </pre>
               </div>

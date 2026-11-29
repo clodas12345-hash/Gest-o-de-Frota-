@@ -111,6 +111,59 @@ export function resetWhatsAppTemplate(key: WhatsAppTemplateKey): string {
   return def;
 }
 
+export const FIRST_OF_MONTH_TOLL_NOTICE =
+  '🛣️ *Pedágio / Tag:* Por favor, incluir também o valor referente ao pedágio/tag utilizado no mês anterior.';
+
+const BILLING_TEMPLATE_KEYS: WhatsAppTemplateKey[] = [
+  'lembrete',
+  'hoje',
+  'atrasado',
+  'atrasado_com_juros',
+];
+
+export function shouldIncludeFirstOfMonthTollNotice(
+  dueDateStr?: string,
+  referenceDate: Date = new Date()
+): boolean {
+  const isTodayDay1 = referenceDate.getDate() === 1;
+  let isDueDateDay1 = false;
+  if (dueDateStr) {
+    const isoMatch = dueDateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (isoMatch) {
+      isDueDateDay1 = Number(isoMatch[3]) === 1;
+    } else {
+      const brMatch = dueDateStr.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      if (brMatch) {
+        isDueDateDay1 = Number(brMatch[1]) === 1;
+      }
+    }
+  }
+  return isTodayDay1 || isDueDateDay1;
+}
+
+export function appendFirstOfMonthTollNotice(message: string): string {
+  if (!message) return message;
+  const lower = message.toLowerCase();
+  if (lower.includes('pedágio') || lower.includes('pedagio')) {
+    return message;
+  }
+
+  const cutNoticeMarker = '(👉 *Caso a mensagem';
+  const proofLinkMarker = 'Envie o comprovante';
+  const regularizeMarker = 'Regularize e envie';
+
+  if (message.includes(cutNoticeMarker)) {
+    return message.replace(cutNoticeMarker, `${FIRST_OF_MONTH_TOLL_NOTICE}\n\n${cutNoticeMarker}`);
+  }
+  if (message.includes(proofLinkMarker)) {
+    return message.replace(proofLinkMarker, `${FIRST_OF_MONTH_TOLL_NOTICE}\n\n${proofLinkMarker}`);
+  }
+  if (message.includes(regularizeMarker)) {
+    return message.replace(regularizeMarker, `${FIRST_OF_MONTH_TOLL_NOTICE}\n\n${regularizeMarker}`);
+  }
+  return `${message.trimEnd()}\n\n${FIRST_OF_MONTH_TOLL_NOTICE}`;
+}
+
 export function formatWhatsAppTemplateText(
   template: string,
   driverName: string,
@@ -122,7 +175,11 @@ export function formatWhatsAppTemplateText(
   returnLink?: string,
   vehicleId?: string,
   juros?: number,
-  diasAtraso?: number
+  diasAtraso?: number,
+  options?: {
+    includeFirstOfMonthToll?: boolean;
+    templateKey?: WhatsAppTemplateKey;
+  }
 ): string {
   const formattedAmount = amount
     ? amount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -154,7 +211,7 @@ export function formatWhatsAppTemplateText(
   const pixKey = (typeof window !== 'undefined' && window.localStorage ? localStorage.getItem('fleet_landlord_pix') : '') || '11953292570';
   const landlordName = (typeof window !== 'undefined' && window.localStorage ? localStorage.getItem('fleet_landlord_name') : '') || '';
 
-  return template
+  const formatted = template
     .replace(/\{motorista\}/gi, driverName || 'Locatário')
     .replace(/\{driver\}/gi, driverName || 'Locatário')
     .replace(/\{veiculo\}/gi, fullVehicle)
@@ -172,4 +229,13 @@ export function formatWhatsAppTemplateText(
     .replace(/\{locador\}/gi, landlordName)
     .replace(/\{dias_atraso\}/gi, String(diasAtraso ?? 0))
     .replace(/\{link_comprovante\}/gi, paymentLink);
+
+  const shouldAutoAppend = options?.includeFirstOfMonthToll !== false;
+  const isBillingTemplate = !options?.templateKey || BILLING_TEMPLATE_KEYS.includes(options.templateKey);
+
+  if (shouldAutoAppend && isBillingTemplate && shouldIncludeFirstOfMonthTollNotice(dueDateStr)) {
+    return appendFirstOfMonthTollNotice(formatted);
+  }
+
+  return formatted;
 }

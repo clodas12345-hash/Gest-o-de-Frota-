@@ -48,7 +48,7 @@ import { RegisterDriverModal } from './components/RegisterDriverModal';
 import { ContractEditorModal } from './components/ContractEditorModal';
 import { generateVehiclePDF, generateVistoriaPDF, generateExecutiveMonthlyPDF, generateTermoEncerramentoPDF, generateTermoQuitacaoPDF } from './utils/pdfGenerator';
 import { getSavedContractClauses, saveContractClauses, getFullContractTextTemplate, saveFullContractTextTemplate } from './utils/contractClauses';
-import { sendAppNotification, requestNotificationPermission, scheduleVistoriaReminders, cancelVistoriaReminders, VISTORIA_REMINDER_SLOTS, isNotificationEventEnabled, schedule30DayQuitationReminder, cancel30DayQuitationReminder, scheduleCustomReminderNotification, cancelCustomReminderNotification } from './utils/notifications';
+import { sendAppNotification, requestNotificationPermission, scheduleVistoriaReminders, cancelVistoriaReminders, VISTORIA_REMINDER_SLOTS, isNotificationEventEnabled, schedule30DayQuitationReminder, cancel30DayQuitationReminder, scheduleCustomReminderNotification, cancelCustomReminderNotification, isLastDayOfMonth, scheduleMonthEndTollNotification } from './utils/notifications';
 import { generateMonthlyPaymentsForVehicle, resolveVehiclePaymentDayOfWeek, syncVehiclePaymentsOnCadastroChange } from './utils/paymentSchedule';
 import { archivePreviousDriverIfChanged, createDriverHistorySnapshot, getTodayIsoLocal, sanitizeVehicleFinesFromPreviousContracts, doesFineBelongToDriver } from './utils/driverHistory';
 import { buildContactFromVehicle, isActiveContractVehicle, syncDriverToDevicePhonebook, upsertContactInList } from './utils/agendaSync';
@@ -319,6 +319,17 @@ export default function App() {
     localStorage.setItem('fleet_friday_reminder_done_date', todayDateStr);
   };
 
+  const isTodayLastDayOfMonth = isLastDayOfMonth(now);
+  const currentYearMonthLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const [tollReminderDoneMonth, setTollReminderDoneMonth] = useState<string>(() => {
+    return localStorage.getItem('fleet_toll_reminder_done_month') || '';
+  });
+
+  const handleCompleteTollReminder = () => {
+    setTollReminderDoneMonth(currentYearMonthLocal);
+    localStorage.setItem('fleet_toll_reminder_done_month', currentYearMonthLocal);
+  };
+
   const [is30DayQuitationPopupOpen, setIs30DayQuitationPopupOpen] = useState(false);
   const scheduledQuitationPushRef = useRef<Set<string>>(new Set());
 
@@ -365,7 +376,7 @@ export default function App() {
   const [isChecklistConfigOpen, setIsChecklistConfigOpen] = useState<boolean>(false);
   const [isRentalContractOpen, setIsRentalContractOpen] = useState<boolean>(false);
   const [isReportsModalOpen, setIsReportsModalOpen] = useState<boolean>(false);
-  const [reportsModalTab, setReportsModalTab] = useState<'charts' | 'history'>('history');
+  const [reportsModalTab, setReportsModalTab] = useState<'charts' | 'history' | 'tolls'>('history');
   const [isBatchOdometerOpen, setIsBatchOdometerOpen] = useState<boolean>(false);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState<boolean>(false);
   const [isLogoViewerOpen, setIsLogoViewerOpen] = useState<boolean>(false);
@@ -612,6 +623,25 @@ export default function App() {
               });
             }
           }
+        });
+      }
+
+      // Agendamento automático e disparo no último dia do mês para cobrança de pedágio/tag
+      scheduleMonthEndTollNotification();
+      const nowLocal = new Date();
+      const monthKeyLocal = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}`;
+      if (
+        isLastDayOfMonth(nowLocal) &&
+        isNotificationEventEnabled('toll_monthly_reminder') &&
+        localStorage.getItem('fleet_toll_reminder_notified_month') !== monthKeyLocal &&
+        localStorage.getItem('fleet_toll_reminder_done_month') !== monthKeyLocal
+      ) {
+        localStorage.setItem('fleet_toll_reminder_notified_month', monthKeyLocal);
+        sendAppNotification('🛣️ Último Dia do Mês: Cobrar Pedágio / Tag', {
+          id: 888902,
+          body: 'Hoje é o último dia do mês! Lembre-se de conferir e cobrar o pedágio/tag dos motoristas da frota.',
+          eventKey: 'toll_monthly_reminder',
+          extra: { type: 'toll_monthly_reminder', month: monthKeyLocal },
         });
       }
     });
@@ -4295,6 +4325,42 @@ export default function App() {
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Marcar como Enviado / Concluir</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Notificação de Último Dia do Mês: Cobrar Pedágio / Tag */}
+        {isTodayLastDayOfMonth && tollReminderDoneMonth !== currentYearMonthLocal && isNotificationEventEnabled('toll_monthly_reminder') && (
+          <div className="p-4 rounded-2xl border flex flex-col md:flex-row items-start md:items-center justify-between gap-4 transition-all shadow-xl bg-gradient-to-r from-amber-950/60 via-orange-950/50 to-amber-900/50 border-amber-500/45 shadow-amber-900/20" id="month-end-toll-banner">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl shrink-0 bg-amber-500/20 text-amber-300 border border-amber-500/30 animate-pulse">
+                <BellRing className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-xs font-bold text-white uppercase tracking-wider">
+                    🛣️ Último Dia do Mês — Lembrete de Cobrança de Pedágio / Tag
+                  </h3>
+                  <span className="bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2.5 py-0.5 rounded-full text-[10px] font-black">
+                    COBRAR HOJE / DIA 1º
+                  </span>
+                </div>
+                <p className="text-xs text-gray-200 mt-1">
+                  Hoje é o último dia do mês! Lembre-se de conferir os valores de pedágio/tag utilizados e cobrar dos motoristas da frota.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
+              <button
+                type="button"
+                onClick={handleCompleteTollReminder}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 shadow-md shadow-emerald-600/20 cursor-pointer"
+                title="Marcar cobrança de pedágio/tag como verificada e ocultar este aviso neste mês"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Marcar como Verificado</span>
               </button>
             </div>
           </div>
