@@ -770,7 +770,7 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
           !isNaN(pDateObj.getTime()) &&
           ((pDateObj.getFullYear() === selYear && getWeekNumber(pDateObj) === selWeek) ||
             (pDateObj.getFullYear() === targetAnchorYear && getWeekNumber(pDateObj) === targetAnchorWeek));
-        if (isAuto && !p.isProportional && sameWeekAsPaid) {
+        if (isAuto && !p.isProportional && !p.isManualDate && sameWeekAsPaid) {
           return acc;
         }
         if (isAuto && p.date < (targetAnchorDate < selectedDate ? targetAnchorDate : selectedDate)) {
@@ -1667,12 +1667,29 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   };
 
   const handleEditPaymentDate = (paymentId: string, newDate: string) => {
-    if (!newDate) return;
+    if (!newDate || !/^\d{4}-\d{2}-\d{2}$/.test(newDate)) return;
     const currentPayments = vehicle.weeklyPayments || [];
-    onUpdateVehicle({
+    const updatedPayments = currentPayments.map((p) =>
+      p.id === paymentId
+        ? {
+            ...p,
+            scheduledDate: p.scheduledDate || p.date,
+            date: newDate,
+            paidDate: p.isPaid ? newDate : p.paidDate,
+            isManualDate: true,
+          }
+        : p
+    );
+    const updatedVehicle: Vehicle = {
       ...vehicle,
-      weeklyPayments: currentPayments.map((p) => p.id === paymentId ? { ...p, date: newDate, paidDate: p.isPaid ? newDate : p.paidDate } : p),
-    });
+      weeklyPayments: updatedPayments,
+    };
+    const nextTarget = getNextTargetPendingPayment(updatedVehicle);
+    if (nextTarget) {
+      setPaymentWhatsAppAmount(nextTarget.amount);
+      setPaymentWhatsAppDueDate(nextTarget.date);
+    }
+    onUpdateVehicle(updatedVehicle);
   };
 
   // Local expense operations
