@@ -46,7 +46,9 @@ import {
   NotificationEventKey,
   getNotificationPreferences,
   setNotificationPreferences,
-  DEFAULT_NOTIFICATION_PREFERENCES
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  scheduleMonthEndTollNotification,
+  scheduleFirstOfMonthTollNotification
 } from '../utils/notifications';
 import {
   WhatsAppTemplateKey,
@@ -317,6 +319,10 @@ export function SettingsModal({
 
     if (key === 'vistoria_friday') {
       onToggleFridayReminder(!nextValue);
+    } else if (key === 'toll_monthly_reminder') {
+      scheduleMonthEndTollNotification();
+    } else if (key === 'toll_day1_reminder') {
+      scheduleFirstOfMonthTollNotification();
     }
   };
 
@@ -329,6 +335,8 @@ export function SettingsModal({
     setNotificationPreferences(updated);
     onToggleMaintNotifications(enable);
     onToggleFridayReminder(!enable);
+    scheduleMonthEndTollNotification();
+    scheduleFirstOfMonthTollNotification();
   };
 
   const handleRequestPermission = async () => {
@@ -1639,20 +1647,28 @@ export function SettingsModal({
                   Pré-visualização da Mensagem
                 </span>
                 <pre className="text-[11px] text-gray-200 whitespace-pre-wrap font-sans leading-relaxed">
-                  {formatWhatsAppTemplateText(
-                    waTemplates[waSubKey] || '',
-                    vehicles[0]?.driver || 'João Silva',
-                    vehicles[0]?.brand || 'Fiat',
-                    vehicles[0]?.model || 'Mobi Like',
-                    vehicles[0]?.plate || 'ABC-1D23',
-                    vehicles[0]?.valorSemanal || vehicles[0]?.valorRecebido || 650,
-                    new Date().toISOString().split('T')[0],
-                    undefined,
-                    vehicles[0]?.id,
-                    65,
-                    3,
-                    { templateKey: waSubKey }
-                  )}
+                  {(() => {
+                    const sampleWeeklyBase = vehicles[0]?.valorSemanal || vehicles[0]?.valorRecebido || 650;
+                    const sampleToll = 45;
+                    return formatWhatsAppTemplateText(
+                      waTemplates[waSubKey] || '',
+                      vehicles[0]?.driver || 'João Silva',
+                      vehicles[0]?.brand || 'Fiat',
+                      vehicles[0]?.model || 'Mobi Like',
+                      vehicles[0]?.plate || 'ABC-1D23',
+                      sampleWeeklyBase + sampleToll,
+                      new Date().toISOString().split('T')[0],
+                      undefined,
+                      vehicles[0]?.id,
+                      65,
+                      3,
+                      {
+                        templateKey: waSubKey,
+                        weeklyBaseAmount: sampleWeeklyBase,
+                        tollAmount: sampleToll,
+                      }
+                    );
+                  })()}
                 </pre>
               </div>
 

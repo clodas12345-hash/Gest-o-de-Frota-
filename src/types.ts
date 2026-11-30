@@ -2,6 +2,8 @@ export interface WeeklyPayment {
   id: string;
   date: string;
   amount: number;
+  weeklyBaseAmount?: number;
+  tollAmount?: number;
   isPaid?: boolean;
   paidDate?: string;
   paidAt?: string;

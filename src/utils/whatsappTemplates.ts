@@ -17,11 +17,13 @@ export const CORE_TO_TEMPLATE_KEY: Record<CoreWhatsAppTemplateCategory, WhatsApp
   renovacao: 'renovacao',
 };
 
+const WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY = 'fleet_whatsapp_templates_toll_v2';
+
 export const DEFAULT_WHATSAPP_TEMPLATES: Record<WhatsAppTemplateKey, string> = {
-  lembrete: `Olá, *{motorista}*! Tudo bem? 😊\n\nPassando para lembrar do pagamento semanal referente ao veículo *{veiculo}* ({placa}).\n\n💵 *Valor:* R$ {valor}\n📅 *Vencimento:* {vencimento}\n🔑 *Chave PIX:* {chave_pix}\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nEnvie o comprovante de pagamento pelo link:\n🔗 {link_comprovante}\n\nAbraços!`,
-  hoje: `Olá, *{motorista}*! Tudo bem?\n\nLembrete: *Hoje* é o dia do pagamento semanal referente ao veículo *{veiculo}* ({placa}).\n\n💵 *Valor:* R$ {valor}\n🗓️ *Vencimento:* Hoje ({vencimento})\n🔑 *Chave PIX:* {chave_pix}\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nEnvie o comprovante pelo link:\n🔗 {link_comprovante}\n\nAgradeço a parceria! 👍`,
-  atrasado: `Olá, *{motorista}*.\n\nIdentificamos que o pagamento semanal referente ao veículo *{veiculo}* ({placa}) com vencimento em *{vencimento}* consta em *atraso*.\n\n⚠️ *Valor em aberto:* R$ {valor}\n🔑 *Chave PIX:* {chave_pix}\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nRegularize e envie o comprovante pelo link:\n🔗 {link_comprovante}\n\nFicamos no aguardo. Obrigado!`,
-  atrasado_com_juros: `Olá, *{motorista}*.\n\nIdentificamos que o pagamento semanal do veículo *{veiculo}* ({placa}) está em *atraso*.\n\n⚠️ *Valor original:* R$ {valor}\n➕ *Juros/Multa:* R$ {juros}\n💰 *Total com Juros:* R$ {total_com_juros}\n🔑 *Chave PIX:* {chave_pix}\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nRegularize e envie o comprovante pelo link:\n🔗 {link_comprovante}\n\nFicamos no aguardo. Obrigado!`,
+  lembrete: `Olá, *{motorista}*! Tudo bem? 😊\n\nPassando para lembrar do pagamento semanal referente ao veículo *{veiculo}* ({placa}).\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n💰 *Valor Total:* R$ {valor}\n📅 *Vencimento:* {vencimento}\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Pagamento semanal com pedágio/tag incluso quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nEnvie o comprovante de pagamento pelo link:\n🔗 {link_comprovante}\n\nAbraços!`,
+  hoje: `Olá, *{motorista}*! Tudo bem?\n\nLembrete: *Hoje* é o dia do pagamento semanal referente ao veículo *{veiculo}* ({placa}).\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n💰 *Valor Total:* R$ {valor}\n🗓️ *Vencimento:* Hoje ({vencimento})\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Pagamento semanal com pedágio/tag incluso quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nEnvie o comprovante pelo link:\n🔗 {link_comprovante}\n\nAgradeço a parceria! 👍`,
+  atrasado: `Olá, *{motorista}*.\n\nIdentificamos que o pagamento semanal referente ao veículo *{veiculo}* ({placa}) com vencimento em *{vencimento}* consta em *atraso*.\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n⚠️ *Valor Total em aberto:* R$ {valor}\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Valor inclui pedágio/tag quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nRegularize e envie o comprovante pelo link:\n🔗 {link_comprovante}\n\nFicamos no aguardo. Obrigado!`,
+  atrasado_com_juros: `Olá, *{motorista}*.\n\nIdentificamos que o pagamento semanal do veículo *{veiculo}* ({placa}) está em *atraso*.\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n⚠️ *Valor original (c/ Pedágio):* R$ {valor}\n➕ *Juros/Multa:* R$ {juros}\n💰 *Total com Juros:* R$ {total_com_juros}\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Valor inclui pedágio/tag quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nRegularize e envie o comprovante pelo link:\n🔗 {link_comprovante}\n\nFicamos no aguardo. Obrigado!`,
   bloqueado: `🚨 *AVISO DE BLOQUEIO DO VEÍCULO* 🚨\n\nOlá, *{motorista}*!\n\nInformamos que devido à inadimplência e falta de pagamento do aluguel semanal referente ao veículo *{veiculo}* ({placa}), o sistema realizou o *bloqueio remoto* do veículo por falta de pagamento.\n\n⚠️ *Valor em aberto:* R$ {valor}\n🗓️ *Vencimento original:* {vencimento}\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nPara efetuar a regularização e solicitar o desbloqueio, envie o comprovante de pagamento pelo link:\n🔗 {link_comprovante}\n\nAssim que o pagamento for confirmado, o acesso será liberado. Evite medidas contratuais adicionais.`,
   renovacao: `Olá, *{motorista}*! Tudo bem? 🔄\n\nO período atual do seu contrato de locação do veículo *{veiculo}* (Placa: *{placa}*) está próximo da data de *renovação* (*{vencimento}*).\n\n💵 *Valor semanal vigente:* R$ {valor}\n\nPor favor, confirme se deseja seguir com a renovação do contrato para mantermos tudo regularizado!\n\nQualquer dúvida estou à disposição. 🤝`,
 };
@@ -36,11 +38,13 @@ export const WHATSAPP_TEMPLATE_VARIABLES: WhatsAppTemplateVariableDef[] = [
   { token: '{motorista}', label: 'Motorista', example: 'João Silva' },
   { token: '{veiculo}', label: 'Veículo', example: 'Fiat Mobi Like' },
   { token: '{placa}', label: 'Placa', example: 'ABC-1D23' },
-  { token: '{valor}', label: 'Valor', example: '650,00' },
+  { token: '{valor_semanal}', label: 'Valor Semanal', example: '650,00' },
+  { token: '{pedagio}', label: 'Pedágio / Tag', example: '45,00' },
+  { token: '{valor}', label: 'Valor Total', example: '695,00' },
   { token: '{vencimento}', label: 'Vencimento / Data', example: '25/11/2026' },
   { token: '{chave_pix}', label: 'Chave PIX', example: '11953292570' },
   { token: '{juros}', label: 'Juros/Multa', example: '65,00' },
-  { token: '{total_com_juros}', label: 'Total c/ Juros', example: '715,00' },
+  { token: '{total_com_juros}', label: 'Total c/ Juros', example: '760,00' },
   { token: '{link_comprovante}', label: 'Link Comprovante', example: 'https://...' },
 ];
 
@@ -80,6 +84,26 @@ export function getAllWhatsAppTemplates(): Record<WhatsAppTemplateKey, string> {
     }
   });
 
+  // One-time upgrade of legacy billing templates that did not include Pedágio/Tag wording
+  if (localStorage.getItem(WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY) !== '1') {
+    let migrated = false;
+    BILLING_TEMPLATE_KEYS.forEach((k) => {
+      const val = result[k] || '';
+      const lower = val.toLowerCase();
+      if (!lower.includes('pedágio') && !lower.includes('pedagio') && !lower.includes('{pedagio}')) {
+        result[k] = DEFAULT_WHATSAPP_TEMPLATES[k];
+        migrated = true;
+      }
+    });
+    if (migrated) {
+      localStorage.setItem(WHATSAPP_TEMPLATES_STORAGE_KEY, JSON.stringify(result));
+      (Object.keys(result) as WhatsAppTemplateKey[]).forEach((k) => {
+        localStorage.setItem(`fleet_payment_msg_${k}`, result[k]);
+      });
+    }
+    localStorage.setItem(WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY, '1');
+  }
+
   return result;
 }
 
@@ -93,6 +117,7 @@ export function saveWhatsAppTemplate(key: WhatsAppTemplateKey, text: string): vo
   const next = { ...current, [key]: text };
   localStorage.setItem(WHATSAPP_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
   localStorage.setItem(`fleet_payment_msg_${key}`, text);
+  localStorage.setItem(WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY, '1');
 }
 
 export function saveAllWhatsAppTemplates(templates: Partial<Record<WhatsAppTemplateKey, string>>): void {
@@ -103,6 +128,7 @@ export function saveAllWhatsAppTemplates(templates: Partial<Record<WhatsAppTempl
   (Object.keys(next) as WhatsAppTemplateKey[]).forEach((k) => {
     localStorage.setItem(`fleet_payment_msg_${k}`, next[k]);
   });
+  localStorage.setItem(WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY, '1');
 }
 
 export function resetWhatsAppTemplate(key: WhatsAppTemplateKey): string {
@@ -179,13 +205,26 @@ export function formatWhatsAppTemplateText(
   options?: {
     includeFirstOfMonthToll?: boolean;
     templateKey?: WhatsAppTemplateKey;
+    weeklyBaseAmount?: number;
+    tollAmount?: number;
   }
 ): string {
-  const formattedAmount = amount
-    ? amount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const tollVal = Math.max(0, Number(options?.tollAmount) || 0);
+  const totalAmount = Number(amount) || 0;
+  const weeklyBaseVal =
+    options?.weeklyBaseAmount !== undefined
+      ? Math.max(0, Number(options.weeklyBaseAmount) || 0)
+      : Math.max(0, totalAmount - tollVal);
+
+  const formattedAmount = totalAmount
+    ? totalAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     : '0,00';
+  const formattedWeeklyBase = weeklyBaseVal
+    ? weeklyBaseVal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : '0,00';
+  const formattedToll = tollVal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const jurosVal = juros || 0;
-  const totalComJurosVal = amount + jurosVal;
+  const totalComJurosVal = totalAmount + jurosVal;
   const formattedJuros = jurosVal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const formattedTotal = totalComJurosVal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -211,7 +250,9 @@ export function formatWhatsAppTemplateText(
   const pixKey = (typeof window !== 'undefined' && window.localStorage ? localStorage.getItem('fleet_landlord_pix') : '') || '11953292570';
   const landlordName = (typeof window !== 'undefined' && window.localStorage ? localStorage.getItem('fleet_landlord_name') : '') || '';
 
-  const formatted = template
+  const templateHasTollVar = /\{pedagio\}|\{pedagio_tag\}|\{valor_pedagio\}/i.test(template);
+
+  let formatted = template
     .replace(/\{motorista\}/gi, driverName || 'Locatário')
     .replace(/\{driver\}/gi, driverName || 'Locatário')
     .replace(/\{veiculo\}/gi, fullVehicle)
@@ -219,6 +260,11 @@ export function formatWhatsAppTemplateText(
     .replace(/\{model\}/gi, model || '')
     .replace(/\{placa\}/gi, plate || '')
     .replace(/\{plate\}/gi, plate || '')
+    .replace(/\{valor_semanal\}/gi, formattedWeeklyBase)
+    .replace(/\{sem_pedagio\}/gi, formattedWeeklyBase)
+    .replace(/\{pedagio\}/gi, formattedToll)
+    .replace(/\{pedagio_tag\}/gi, formattedToll)
+    .replace(/\{valor_pedagio\}/gi, formattedToll)
     .replace(/\{valor\}/gi, formattedAmount)
     .replace(/\{juros\}/gi, formattedJuros)
     .replace(/\{total_com_juros\}/gi, formattedTotal)
@@ -229,6 +275,19 @@ export function formatWhatsAppTemplateText(
     .replace(/\{locador\}/gi, landlordName)
     .replace(/\{dias_atraso\}/gi, String(diasAtraso ?? 0))
     .replace(/\{link_comprovante\}/gi, paymentLink);
+
+  if (tollVal > 0 && !templateHasTollVar) {
+    const tollBreakdownBlock = `💵 *Valor Semanal:* R$ ${formattedWeeklyBase}\n🛣️ *Pedágio / Tag:* R$ ${formattedToll}`;
+    const pixMarker = '🔑 *Chave PIX:*';
+    const cutNoticeMarker = '(👉 *Caso a mensagem';
+    if (formatted.includes(pixMarker)) {
+      formatted = formatted.replace(pixMarker, `${tollBreakdownBlock}\n${pixMarker}`);
+    } else if (formatted.includes(cutNoticeMarker)) {
+      formatted = formatted.replace(cutNoticeMarker, `${tollBreakdownBlock}\n\n${cutNoticeMarker}`);
+    } else {
+      formatted = `${formatted.trimEnd()}\n\n${tollBreakdownBlock}`;
+    }
+  }
 
   const shouldAutoAppend = options?.includeFirstOfMonthToll !== false;
   const isBillingTemplate = !options?.templateKey || BILLING_TEMPLATE_KEYS.includes(options.templateKey);

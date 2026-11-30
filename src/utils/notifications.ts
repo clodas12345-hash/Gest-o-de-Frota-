@@ -34,7 +34,8 @@ export type NotificationEventKey =
   | 'fipe_updated'
   | 'fipe_monthly_sync'
   | 'custom_reminder'
-  | 'toll_monthly_reminder';
+  | 'toll_monthly_reminder'
+  | 'toll_day1_reminder';
 
 export interface NotificationOptionDefinition {
   key: NotificationEventKey;
@@ -280,6 +281,15 @@ export const NOTIFICATION_OPTIONS: NotificationOptionDefinition[] = [
     category: 'Financeiro e Pagamentos',
     sampleTitle: '🛣️ Último Dia do Mês: Cobrar Pedágio / Tag',
     sampleBody: 'Hoje é o último dia do mês! Lembre-se de conferir e cobrar o pedágio/tag utilizado pelos motoristas da frota.'
+  },
+  {
+    key: 'toll_day1_reminder',
+    number: 26,
+    title: 'Cobrança de Pedágio / Tag (Todo Dia 01 do Mês)',
+    description: 'Notificação push automática todo dia 01 do mês lembrando de adicionar o pedágio/tag nos pagamentos e incluir junto à semanal.',
+    category: 'Financeiro e Pagamentos',
+    sampleTitle: '🛣️ Dia 01 do Mês: Cobrar Pedágio / Tag',
+    sampleBody: 'Hoje é dia 01! Lembre-se de adicionar o valor do pedágio/tag nos pagamentos e enviar a cobrança junto à semanal.'
   }
 ];
 
@@ -312,7 +322,8 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: Record<NotificationEventKey, bool
   fipe_updated: true,
   fipe_monthly_sync: true,
   custom_reminder: true,
-  toll_monthly_reminder: true
+  toll_monthly_reminder: true,
+  toll_day1_reminder: true
 };
 
 export function getNotificationPreferences(): Record<NotificationEventKey, boolean> {
@@ -445,6 +456,7 @@ export async function scheduleAppNotification(
     at?: Date;
     every?: 'week' | 'day';
     on?: {
+      day?: number;
       weekday?: Weekday;
       hour?: number;
       minute?: number;
@@ -958,5 +970,55 @@ export async function scheduleMonthEndTollNotification(): Promise<void> {
     body: 'Hoje é o último dia do mês! Lembre-se de conferir o extrato e cobrar o pedágio/tag utilizado pelos motoristas da frota.',
     eventKey: 'toll_monthly_reminder',
     extra: { type: 'toll_monthly_reminder' }
+  });
+}
+
+export const TOLL_DAY1_REMINDER_NOTIFICATION_ID = 888903;
+
+export function isFirstDayOfMonth(date: Date = new Date()): boolean {
+  return date.getDate() === 1;
+}
+
+export function getNextFirstOfMonthNotificationDate(fromDate: Date = new Date()): Date {
+  const year = fromDate.getFullYear();
+  const month = fromDate.getMonth();
+  const targetThisMonth = new Date(year, month, 1, 9, 0, 0, 0);
+  if (targetThisMonth.getTime() > fromDate.getTime() + 5000) {
+    return targetThisMonth;
+  }
+  return new Date(year, month + 1, 1, 9, 0, 0, 0);
+}
+
+export async function scheduleFirstOfMonthTollNotification(): Promise<void> {
+  const existingTimer = activeWebScheduledTimers.get(TOLL_DAY1_REMINDER_NOTIFICATION_ID);
+  if (existingTimer) {
+    window.clearTimeout(existingTimer);
+    activeWebScheduledTimers.delete(TOLL_DAY1_REMINDER_NOTIFICATION_ID);
+  }
+
+  if (!isNotificationEventEnabled('toll_day1_reminder')) {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await LocalNotifications.cancel({ notifications: [{ id: TOLL_DAY1_REMINDER_NOTIFICATION_ID }] });
+      } catch (err) {
+        console.warn('Erro ao cancelar notificação do dia 01 de pedágio/tag:', err);
+      }
+    }
+    return;
+  }
+
+  const targetDate = getNextFirstOfMonthNotificationDate(new Date());
+  await scheduleAppNotification('🛣️ Dia 01 do Mês: Cobrar Pedágio / Tag', {
+    id: TOLL_DAY1_REMINDER_NOTIFICATION_ID,
+    at: targetDate,
+    on: {
+      day: 1,
+      hour: 9,
+      minute: 0,
+      second: 0,
+    },
+    body: 'Hoje é dia 01! Lembre-se de adicionar o valor do pedágio/tag nos pagamentos e incluir junto à cobrança semanal.',
+    eventKey: 'toll_day1_reminder',
+    extra: { type: 'toll_day1_reminder' }
   });
 }

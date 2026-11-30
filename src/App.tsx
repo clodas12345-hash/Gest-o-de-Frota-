@@ -8,7 +8,7 @@ import {
   INITIAL_EXPENSE_LOGS,
   INITIAL_VISTORIAS
 } from './mockData';
-import { db, isPreview } from './firebase';
+import { db, isPreview, isCloudConnectionAllowed, isCloudConnectionProhibited, assertCloudConnectionAllowed } from './firebase';
 import { doc, getDoc, setDoc, deleteDoc, onSnapshot, collection } from 'firebase/firestore';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
@@ -48,7 +48,7 @@ import { RegisterDriverModal } from './components/RegisterDriverModal';
 import { ContractEditorModal } from './components/ContractEditorModal';
 import { generateVehiclePDF, generateVistoriaPDF, generateExecutiveMonthlyPDF, generateTermoEncerramentoPDF, generateTermoQuitacaoPDF } from './utils/pdfGenerator';
 import { getSavedContractClauses, saveContractClauses, getFullContractTextTemplate, saveFullContractTextTemplate } from './utils/contractClauses';
-import { sendAppNotification, requestNotificationPermission, scheduleVistoriaReminders, cancelVistoriaReminders, VISTORIA_REMINDER_SLOTS, isNotificationEventEnabled, schedule30DayQuitationReminder, cancel30DayQuitationReminder, scheduleCustomReminderNotification, cancelCustomReminderNotification, isLastDayOfMonth, scheduleMonthEndTollNotification } from './utils/notifications';
+import { sendAppNotification, requestNotificationPermission, scheduleVistoriaReminders, cancelVistoriaReminders, VISTORIA_REMINDER_SLOTS, isNotificationEventEnabled, schedule30DayQuitationReminder, cancel30DayQuitationReminder, scheduleCustomReminderNotification, cancelCustomReminderNotification, isLastDayOfMonth, scheduleMonthEndTollNotification, isFirstDayOfMonth, scheduleFirstOfMonthTollNotification } from './utils/notifications';
 import { generateMonthlyPaymentsForVehicle, resolveVehiclePaymentDayOfWeek, syncVehiclePaymentsOnCadastroChange } from './utils/paymentSchedule';
 import { archivePreviousDriverIfChanged, createDriverHistorySnapshot, getTodayIsoLocal, sanitizeVehicleFinesFromPreviousContracts, doesFineBelongToDriver } from './utils/driverHistory';
 import { buildContactFromVehicle, isActiveContractVehicle, syncDriverToDevicePhonebook, upsertContactInList } from './utils/agendaSync';
@@ -365,6 +365,16 @@ export default function App() {
     localStorage.setItem('fleet_toll_reminder_done_month', currentYearMonthLocal);
   };
 
+  const isTodayFirstDayOfMonth = isFirstDayOfMonth(now);
+  const [tollDay1ReminderDoneMonth, setTollDay1ReminderDoneMonth] = useState<string>(() => {
+    return localStorage.getItem('fleet_toll_day1_done_month') || '';
+  });
+
+  const handleCompleteTollDay1Reminder = () => {
+    setTollDay1ReminderDoneMonth(currentYearMonthLocal);
+    localStorage.setItem('fleet_toll_day1_done_month', currentYearMonthLocal);
+  };
+
   const [is30DayQuitationPopupOpen, setIs30DayQuitationPopupOpen] = useState(false);
   const scheduledQuitationPushRef = useRef<Set<string>>(new Set());
 
@@ -496,10 +506,28 @@ export default function App() {
       selectedYear < curYear ||
       (selectedYear === curYear && selectedMonth < curMonth);
 
-    // Always ensure the real current month is generated at startup, plus selectedMonth if current or future
-    const targetPeriods: Array<{ month: number; year: number }> = [{ month: curMonth, year: curYear }];
-    if (!isPastSelectedMonth && (selectedMonth !== curMonth || selectedYear !== curYear)) {
-      targetPeriods.push({ month: selectedMonth, year: selectedYear });
+    // Always ensure the real current month is generated at startup, plus selectedMonth (if current/future) and next 2 future months
+    const targetPeriods: Array<{ month: number; year: number }> = [];
+    const seenPeriodKeys: Record<string, boolean> = {};
+    const addTargetPeriod = (month: number, year: number) => {
+      const key = `${year}-${String(month + 1).padStart(2, '0')}`;
+      if (!seenPeriodKeys[key]) {
+        seenPeriodKeys[key] = true;
+        targetPeriods.push({ month, year });
+      }
+    };
+
+    addTargetPeriod(curMonth, curYear);
+    for (let offset = 1; offset <= 2; offset++) {
+      const futureRef = new Date(curYear, curMonth + offset, 1, 12, 0, 0);
+      addTargetPeriod(futureRef.getMonth(), futureRef.getFullYear());
+    }
+    if (!isPastSelectedMonth) {
+      addTargetPeriod(selectedMonth, selectedYear);
+      for (let offset = 1; offset <= 2; offset++) {
+        const futureSel = new Date(selectedYear, selectedMonth + offset, 1, 12, 0, 0);
+        addTargetPeriod(futureSel.getMonth(), futureSel.getFullYear());
+      }
     }
 
     let anyChanged = false;
@@ -661,8 +689,9 @@ export default function App() {
         });
       }
 
-      // Agendamento automático e disparo no último dia do mês para cobrança de pedágio/tag
+      // Agendamento automático e disparo no último dia do mês e todo dia 01 para cobrança de pedágio/tag
       scheduleMonthEndTollNotification();
+      scheduleFirstOfMonthTollNotification();
       const nowLocal = new Date();
       const monthKeyLocal = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}`;
       if (
@@ -677,6 +706,20 @@ export default function App() {
           body: 'Hoje é o último dia do mês! Lembre-se de conferir e cobrar o pedágio/tag dos motoristas da frota.',
           eventKey: 'toll_monthly_reminder',
           extra: { type: 'toll_monthly_reminder', month: monthKeyLocal },
+        });
+      }
+      if (
+        isFirstDayOfMonth(nowLocal) &&
+        isNotificationEventEnabled('toll_day1_reminder') &&
+        localStorage.getItem('fleet_toll_day1_notified_month') !== monthKeyLocal &&
+        localStorage.getItem('fleet_toll_day1_done_month') !== monthKeyLocal
+      ) {
+        localStorage.setItem('fleet_toll_day1_notified_month', monthKeyLocal);
+        sendAppNotification('🛣️ Dia 01 do Mês: Cobrar Pedágio / Tag', {
+          id: 888904,
+          body: 'Hoje é dia 01! Lembre-se de adicionar o valor do pedágio/tag nos pagamentos e incluir junto à cobrança semanal.',
+          eventKey: 'toll_day1_reminder',
+          extra: { type: 'toll_day1_reminder', month: monthKeyLocal },
         });
       }
     });
@@ -1144,7 +1187,7 @@ export default function App() {
   const deletedVistoriaIdsRef = useRef<Set<string>>(new Set());
 
   const saveToCloud = (field: string, data: any) => {
-    if (isPreview || !isCloudLoadedRef.current || isQuotaExhausted) return;
+    if (isPreview || isCloudConnectionProhibited || !isCloudConnectionAllowed || !isCloudLoadedRef.current || isQuotaExhausted) return;
     
     try {
       // Clean data if field is vehicles or vistorias to prevent Firestore 1MB document limit rejection
@@ -1173,6 +1216,7 @@ export default function App() {
             updatedAt: new Date().toISOString()
           });
           pendingCloudSyncRef.current = {};
+          if (!assertCloudConnectionAllowed('saveToCloud')) return;
           await setDoc(doc(db, 'fleetData', 'main'), payload, { merge: true });
         } catch (err: any) {
           if (err?.message?.includes('quota') || err?.code === 'resource-exhausted' || err?.message?.includes('Quota')) {
@@ -1190,7 +1234,7 @@ export default function App() {
 
   const syncContractTemplatesToCloud = () => {
     lastUpdateTimestampRef.current['contractTemplates'] = Date.now();
-    if (isPreview || isQuotaExhausted) {
+    if (!assertCloudConnectionAllowed('syncContractTemplatesToCloud') || isQuotaExhausted) {
       return;
     }
     try {
@@ -1219,7 +1263,7 @@ export default function App() {
 
   // Load initial data from Firestore and setup real-time listener
   useEffect(() => {
-    if (isPreview) {
+    if (isPreview || isCloudConnectionProhibited || !isCloudConnectionAllowed) {
       isCloudLoadedRef.current = true;
       return;
     }
@@ -3218,7 +3262,7 @@ export default function App() {
     // Update in vistorias state
     setVistorias(prev => {
       const nextVistorias = prev.map(v => v.id === vistoria.id ? approvedVistoria : v);
-      if (!isPreview && !isQuotaExhausted) {
+      if (isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('approveVistoria')) {
         try {
           setDoc(doc(db, 'fleetData', 'main'), sanitizeForCloud({
             vistorias: cleanVistoriasForCloud(nextVistorias),
@@ -3257,7 +3301,7 @@ export default function App() {
           return v;
         });
 
-        if (!isPreview && !isQuotaExhausted) {
+        if (isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('approveVistoriaVehicle')) {
           try {
             setDoc(doc(db, 'fleetData', 'main'), sanitizeForCloud({
               vehicles: cleanVehiclesForCloud(nextVehicles),
@@ -3314,7 +3358,7 @@ export default function App() {
     setTimeout(() => setDeleteToastMsg(null), 3000);
 
     // 2. Delete from Firestore collections in background (parallel)
-    if (!isPreview && !isQuotaExhausted) {
+    if (isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('deleteVistoria')) {
       try {
         Promise.allSettled([
           deleteDoc(doc(db, 'completedVistorias', id)),
@@ -3384,7 +3428,7 @@ export default function App() {
     setTimeout(() => setDeleteToastMsg(null), 3000);
 
     // 2. Delete all matching docs from Firestore in background IN PARALLEL
-    if (!isPreview && !isQuotaExhausted) {
+    if (isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('deleteAllVistorias')) {
       try {
         const deletePromises: Promise<any>[] = [];
         targetVistorias.forEach((v) => {
@@ -3445,7 +3489,7 @@ export default function App() {
     setTimeout(() => setDeleteToastMsg(null), 3000);
 
     // 2. Delete all matching docs from Firestore in background IN PARALLEL
-    if (!isPreview && !isQuotaExhausted) {
+    if (isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('clearAllVistorias')) {
       try {
         const deletePromises: Promise<any>[] = [];
         listToDelete.forEach((v) => {
@@ -3613,7 +3657,7 @@ export default function App() {
     setFinalizedContracts([]);
     setContacts([]);
     
-    if (!isPreview) {
+    if (isCloudConnectionAllowed && !isPreview && assertCloudConnectionAllowed('resetAllData')) {
       try {
         const docRef = doc(db, 'fleetData', 'main');
         setDoc(docRef, {
@@ -3831,7 +3875,7 @@ export default function App() {
           }
 
           // 5. Sincronização imediata com Firestore Cloud
-          if (!isPreview) {
+          if (isCloudConnectionAllowed && !isPreview && assertCloudConnectionAllowed('restoreBackup')) {
             try {
               const docRef = doc(db, 'fleetData', 'main');
               setDoc(docRef, {
@@ -3877,7 +3921,7 @@ export default function App() {
   useEffect(() => {
     const reqId = activeParams.get('reqId');
     if (reqId && isVistoriaMode) {
-      if (isPreview) {
+      if (isPreview || isCloudConnectionProhibited || !isCloudConnectionAllowed) {
         setLoadingVistoriaRequest(false);
         return;
       }
@@ -4004,7 +4048,7 @@ export default function App() {
                 });
 
             // Immediately push receipt to Firestore so the manager app receives it right away
-            if (!isPreview && !isQuotaExhausted) {
+            if (isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('savePaymentReceipt')) {
               try {
                 setDoc(doc(db, 'fleetData', 'main'), sanitizeForCloud({
                   vehicles: cleanVehiclesForCloud(nextVehicles),
@@ -4041,7 +4085,7 @@ export default function App() {
           });
 
           // 1. Salvar vistoria imediatamente no Firestore em documento individual (sem limite de 1MB)
-          if (!isPreview && !isQuotaExhausted) {
+          if (isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('saveCompletedVistoria')) {
             try {
               await setDoc(doc(db, 'completedVistorias', finalVistoria.id), sanitizeForCloud(finalVistoria));
             } catch (cErr: any) {
@@ -4076,7 +4120,7 @@ export default function App() {
           };
 
           // 3. Salvar documento em vehicleDocuments no Firestore (para acesso permanente com fotos)
-          if (pdfDataUrl && !isPreview && !isQuotaExhausted) {
+          if (pdfDataUrl && isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('saveVistoriaDocument')) {
             try {
               await setDoc(doc(db, 'vehicleDocuments', vistoriaDoc.id), sanitizeForCloud({
                 ...vistoriaDoc,
@@ -4111,7 +4155,7 @@ export default function App() {
           });
 
           // 5. Sincronizar com o documento central fleetData/main no Firestore buscando a frota real do gestor
-          if (!isPreview && !isQuotaExhausted) {
+          if (isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('syncVistoriaToMain')) {
             try {
               const mainDocRef = doc(db, 'fleetData', 'main');
               const mainSnap = await getDoc(mainDocRef);
@@ -4397,6 +4441,42 @@ export default function App() {
                 onClick={handleCompleteTollReminder}
                 className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 shadow-md shadow-emerald-600/20 cursor-pointer"
                 title="Marcar cobrança de pedágio/tag como verificada e ocultar este aviso neste mês"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Marcar como Verificado</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Notificação Todo Dia 01 do Mês: Cobrar Pedágio / Tag junto à Semanal */}
+        {isTodayFirstDayOfMonth && tollDay1ReminderDoneMonth !== currentYearMonthLocal && isNotificationEventEnabled('toll_day1_reminder') && (
+          <div className="p-4 rounded-2xl border flex flex-col md:flex-row items-start md:items-center justify-between gap-4 transition-all shadow-xl bg-gradient-to-r from-amber-950/60 via-orange-950/50 to-amber-900/50 border-amber-500/45 shadow-amber-900/20" id="first-of-month-toll-banner">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl shrink-0 bg-amber-500/20 text-amber-300 border border-amber-500/30 animate-pulse">
+                <BellRing className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-xs font-bold text-white uppercase tracking-wider">
+                    🛣️ Dia 01 do Mês — Lembrete de Pedágio / Tag na Semanal
+                  </h3>
+                  <span className="bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2.5 py-0.5 rounded-full text-[10px] font-black">
+                    DIA 01 — COBRAR JUNTO À SEMANAL
+                  </span>
+                </div>
+                <p className="text-xs text-gray-200 mt-1">
+                  Hoje é dia 01! Lembre-se de preencher o valor do pedágio/tag nos pagamentos e enviar a cobrança junto à semanal.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
+              <button
+                type="button"
+                onClick={handleCompleteTollDay1Reminder}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 shadow-md shadow-emerald-600/20 cursor-pointer"
+                title="Marcar lembrete do dia 01 como verificado neste mês"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Marcar como Verificado</span>

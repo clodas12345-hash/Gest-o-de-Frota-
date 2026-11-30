@@ -2436,7 +2436,7 @@ export async function generateRentalContractPDF(
 
 export async function generatePaymentReceiptPDF(
   vehicle: Vehicle,
-  payment: { id: string; date: string; amount: number }
+  payment: { id: string; date: string; amount: number; weeklyBaseAmount?: number; tollAmount?: number }
 ): Promise<{ doc: jsPDF; fileName: string; pdfDataUrl: string; whatsappText: string }> {
   const doc = new jsPDF({
     orientation: 'p',
@@ -2445,7 +2445,15 @@ export async function generatePaymentReceiptPDF(
   });
 
   const formattedDate = new Date((payment.date || new Date().toISOString().split('T')[0]) + 'T12:00:00').toLocaleDateString('pt-BR');
-  const formattedAmount = (payment.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 });
+  const tollVal = Number(payment.tollAmount) || 0;
+  const totalVal = Number(payment.amount) || 0;
+  const baseVal =
+    payment.weeklyBaseAmount !== undefined
+      ? Number(payment.weeklyBaseAmount) || 0
+      : Math.max(0, totalVal - tollVal);
+  const formattedAmount = totalVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 });
+  const formattedBase = baseVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 });
+  const formattedToll = tollVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 });
   const fileName = `Recibo_${vehicle.plate.replace(/[^a-zA-Z0-9]/g, '')}_${payment.date}.pdf`;
 
   // Header
@@ -2464,7 +2472,7 @@ export async function generatePaymentReceiptPDF(
   // Box Principal
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(14, 42, 182, 85, 3, 3, 'FD');
+  doc.roundedRect(14, 42, 182, tollVal > 0 ? 94 : 85, 3, 3, 'FD');
 
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
@@ -2473,7 +2481,10 @@ export async function generatePaymentReceiptPDF(
 
   doc.setFontSize(10.5);
   doc.setFont('helvetica', 'normal');
-  const bodyText = `Recebemos de ${vehicle.driver || 'Locatário Responsável'} a importância de R$ ${formattedAmount}, referente ao pagamento semanal da locação do veículo ${vehicle.brand} ${vehicle.model}, placa ${vehicle.plate}, na data de referência ${formattedDate}.`;
+  const bodyText =
+    tollVal > 0
+      ? `Recebemos de ${vehicle.driver || 'Locatário Responsável'} a importância de R$ ${formattedAmount} (Locação Semanal: R$ ${formattedBase} + Pedágio/Tag: R$ ${formattedToll}), referente ao veículo ${vehicle.brand} ${vehicle.model}, placa ${vehicle.plate}, na data de referência ${formattedDate}.`
+      : `Recebemos de ${vehicle.driver || 'Locatário Responsável'} a importância de R$ ${formattedAmount}, referente ao pagamento semanal da locação do veículo ${vehicle.brand} ${vehicle.model}, placa ${vehicle.plate}, na data de referência ${formattedDate}.`;
   const splitBody = doc.splitTextToSize(bodyText, 170);
   doc.text(splitBody, 20, 67);
 
@@ -2485,6 +2496,9 @@ export async function generatePaymentReceiptPDF(
   doc.text(`• Placa: ${vehicle.plate}`, 22, 102);
   doc.text(`• Locatário / Motorista: ${vehicle.driver || 'Não informado'}`, 22, 109);
   doc.text(`• Data do Pagamento: ${formattedDate}   |   Status: QUITADO / APROVADO`, 22, 116);
+  if (tollVal > 0) {
+    doc.text(`• Composição: Semanal R$ ${formattedBase} + Pedágio / Tag R$ ${formattedToll}`, 22, 123);
+  }
 
   // Assinatura
   doc.setDrawColor(100, 116, 139);
@@ -2497,7 +2511,11 @@ export async function generatePaymentReceiptPDF(
   doc.text('Quitação confirmada eletronicamente no sistema de Gestão de Frota', 105, 166, { align: 'center' });
 
   const pdfDataUrl = doc.output('datauristring');
-  const whatsappText = `✅ *RECIBO DE PAGAMENTO CONFIRMADO*\n\nOlá *${vehicle.driver || 'Motorista'}*!\nConfirmamos o recebimento do pagamento semanal:\n\n🚗 *Veículo:* ${vehicle.brand} ${vehicle.model} (${vehicle.plate})\n💰 *Valor Pago:* R$ ${formattedAmount}\n📅 *Data:* ${formattedDate}\n📄 *Status:* Quitado com sucesso!\n\nObrigado pela pontualidade!`;
+  const whatsappBreakdown =
+    tollVal > 0
+      ? `\n💵 *Valor Semanal:* R$ ${formattedBase}\n🛣️ *Pedágio / Tag:* R$ ${formattedToll}\n💰 *Valor Total Pago:* R$ ${formattedAmount}`
+      : `\n💰 *Valor Pago:* R$ ${formattedAmount}`;
+  const whatsappText = `✅ *RECIBO DE PAGAMENTO CONFIRMADO*\n\nOlá *${vehicle.driver || 'Motorista'}*!\nConfirmamos o recebimento do pagamento semanal:\n\n🚗 *Veículo:* ${vehicle.brand} ${vehicle.model} (${vehicle.plate})${whatsappBreakdown}\n📅 *Data:* ${formattedDate}\n📄 *Status:* Quitado com sucesso!\n\nObrigado pela pontualidade!`;
 
   return { doc, fileName, pdfDataUrl, whatsappText };
 }

@@ -18,7 +18,7 @@ import {
 } from '../utils/driverHistory';
 import { PdfViewer } from './PdfViewer';
 import { encodeVistoriaParams } from '../utils/vistoriaUrl';
-import { db, isPreview } from '../firebase';
+import { db, isPreview, isCloudConnectionAllowed, assertCloudConnectionAllowed } from '../firebase';
 import { doc, setDoc } from 'firebase/firestore';
 import { formatWhatsAppPhone, openWhatsAppUrl } from '../utils/whatsapp';
 import {
@@ -616,11 +616,26 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [showAddPayment, setShowAddPayment] = useState(false);
   const [newPaymentDate, setNewPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [newPaymentAmount, setNewPaymentAmount] = useState<number>(0);
+  const [newPaymentTollAmount, setNewPaymentTollAmount] = useState<number>(0);
+  const [editingTollPaymentId, setEditingTollPaymentId] = useState<string | null>(null);
+  const [editingTollAmount, setEditingTollAmount] = useState<number>(0);
   const [showArchivedPayments, setShowArchivedPayments] = useState<boolean>(false);
+  const [showFuturePayments, setShowFuturePayments] = useState<boolean>(false);
 
   useEffect(() => {
     setShowArchivedPayments(false);
+    setShowFuturePayments(false);
   }, [currentMonth, currentYear, liveVehicle.id]);
+
+  const roundCurrencyVal = (val: number): number =>
+    Math.round(((Number(val) || 0) + Number.EPSILON) * 100) / 100;
+
+  const getWeeklyBaseFromPayment = (p?: WeeklyPayment, fallbackVeh: Vehicle = vehicle): number => {
+    if (!p) return Number(fallbackVeh.valorSemanal) || Number(fallbackVeh.valorRecebido) || 0;
+    if (p.weeklyBaseAmount !== undefined) return Number(p.weeklyBaseAmount) || 0;
+    const toll = Number(p.tollAmount) || 0;
+    return Math.max(0, roundCurrencyVal((Number(p.amount) || 0) - toll));
+  };
 
   const getNextTargetPendingPayment = (targetVehicle: Vehicle = vehicle): WeeklyPayment | undefined => {
     const payments = targetVehicle.weeklyPayments || [];
@@ -646,7 +661,11 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [paymentWhatsAppPhone, setPaymentWhatsAppPhone] = useState(() => vehicle.driverPhone || '');
   const [paymentWhatsAppAmount, setPaymentWhatsAppAmount] = useState<number>(() => {
     const nextTarget = getNextTargetPendingPayment(vehicle);
-    return nextTarget?.amount || vehicle.valorSemanal || vehicle.valorRecebido || 0;
+    return getWeeklyBaseFromPayment(nextTarget, vehicle);
+  });
+  const [paymentWhatsAppTollAmount, setPaymentWhatsAppTollAmount] = useState<number>(() => {
+    const nextTarget = getNextTargetPendingPayment(vehicle);
+    return Number(nextTarget?.tollAmount) || 0;
   });
   const [paymentWhatsAppDueDate, setPaymentWhatsAppDueDate] = useState<string>(() => {
     const payments = vehicle.weeklyPayments || [];
@@ -664,6 +683,114 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [jurosMoraPercentage, setJurosMoraPercentage] = useState<number>(10);
   const [jurosMoratoriosPercentage, setJurosMoratoriosPercentage] = useState<number>(1);
   const [diasAtraso, setDiasAtraso] = useState<number>(1);
+
+  const buildPaymentWhatsAppMessage = (
+    type: WhatsAppTemplateKey,
+    weeklyBaseAmt: number,
+    tollAmt: number,
+    dueDate: string,
+    moraPct: number = jurosMoraPercentage,
+    dailyPct: number = jurosMoratoriosPercentage,
+    daysLate: number = diasAtraso
+  ): string => {
+    const rawTpl = getWhatsAppTemplate(type);
+    const safeBase = Math.max(0, Number(weeklyBaseAmt) || 0);
+    const safeToll = Math.max(0, Number(tollAmt) || 0);
+    const totalAmt = roundCurrencyVal(safeBase + safeToll);
+    const targetDateForMonth = dueDate ? new Date(dueDate + 'T12:00:00') : new Date();
+    const daysInMonth = new Date(targetDateForMonth.getFullYear(), targetDateForMonth.getMonth() + 1, 0).getDate();
+    const jurosMora = totalAmt * (moraPct / 100);
+    const jurosMoratorios = totalAmt * (dailyPct / 100 / daysInMonth) * daysLate;
+    const calculatedJuros = type === 'atrasado_com_juros' ? jurosMora + jurosMoratorios : 0;
+
+    return formatPaymentTemplateText(
+      rawTpl,
+      vehicle.driver || '',
+      vehicle.brand || '',
+      vehicle.model || '',
+      vehicle.plate || '',
+      totalAmt,
+      dueDate,
+      undefined,
+      vehicle.id,
+      calculatedJuros,
+      daysLate,
+      {
+        templateKey: type,
+        weeklyBaseAmount: safeBase,
+        tollAmount: safeToll,
+      }
+    );
+  };
+
+  const findMatchingPendingPayment = (dueDate: string): WeeklyPayment | undefined => {
+    const pendingList = (vehicle.weeklyPayments || []).filter(
+      (p) => !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p)
+    );
+    if (dueDate) {
+      const exact = pendingList.find((p) => p.date === dueDate || p.scheduledDate === dueDate);
+      if (exact) return exact;
+    }
+    return getNextTargetPendingPayment(vehicle);
+  };
+
+  const syncWhatsAppValuesToPendingPayment = (
+    baseAmt: number,
+    tollAmt: number,
+    dueDate: string,
+    createIfMissing: boolean = false
+  ) => {
+    const safeBase = Math.max(0, Number(baseAmt) || 0);
+    const safeToll = Math.max(0, Number(tollAmt) || 0);
+    const totalAmt = roundCurrencyVal(safeBase + safeToll);
+    const matchingPending = findMatchingPendingPayment(dueDate);
+    const existingList = vehicle.weeklyPayments || [];
+
+    if (matchingPending) {
+      const prevToll = Number(matchingPending.tollAmount) || 0;
+      const prevBase = getWeeklyBaseFromPayment(matchingPending, vehicle);
+      if (
+        matchingPending.amount === totalAmt &&
+        prevToll === safeToll &&
+        prevBase === safeBase
+      ) {
+        return false;
+      }
+      const updatedList = existingList.map((p) =>
+        p.id === matchingPending.id
+          ? {
+              ...p,
+              amount: totalAmt,
+              weeklyBaseAmount: safeToll > 0 ? safeBase : undefined,
+              tollAmount: safeToll > 0 ? safeToll : undefined,
+              ...(safeBase !== prevBase ? { isManualAmount: true } : {}),
+            }
+          : p
+      );
+      onUpdateVehicle({
+        ...vehicle,
+        weeklyPayments: updatedList,
+      });
+      return true;
+    } else if (createIfMissing && totalAmt > 0 && dueDate) {
+      const newPending: WeeklyPayment = {
+        id: `wp-toll-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        date: dueDate,
+        amount: totalAmt,
+        weeklyBaseAmount: safeToll > 0 ? safeBase : undefined,
+        tollAmount: safeToll > 0 ? safeToll : undefined,
+        isPaid: false,
+        isManualDate: true,
+        isManualAmount: true,
+      };
+      onUpdateVehicle({
+        ...vehicle,
+        weeklyPayments: [...existingList, newPending],
+      });
+      return true;
+    }
+    return false;
+  };
 
   // State for Promise Payment Form
   const [showAddPromise, setShowAddPromise] = useState(false);
@@ -1577,11 +1704,15 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
 
   // Weekly payment operations
   const handleAddPayment = () => {
-    if (!newPaymentDate || newPaymentAmount <= 0) return;
+    const totalAmount = roundCurrencyVal((Number(newPaymentAmount) || 0) + (Number(newPaymentTollAmount) || 0));
+    if (!newPaymentDate || totalAmount <= 0) return;
+    const safeToll = Math.max(0, Number(newPaymentTollAmount) || 0);
+    const safeBase = Math.max(0, Number(newPaymentAmount) || 0);
     const newPayment: WeeklyPayment = {
       id: `wp-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       date: newPaymentDate,
-      amount: newPaymentAmount,
+      amount: totalAmount,
+      ...(safeToll > 0 ? { weeklyBaseAmount: safeBase, tollAmount: safeToll } : {}),
       isPaid: true,
       paidDate: newPaymentDate,
     };
@@ -1592,15 +1723,23 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     });
 
     sendAppNotification(`💰 Pagamento Registrado: ${vehicle.brand} (${vehicle.plate})`, {
-      body: `Aluguel semanal de R$ ${newPaymentAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} registrado para ${vehicle.driver || 'motorista'}.`,
+      body:
+        safeToll > 0
+          ? `Semanal R$ ${safeBase.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} + Pedágio/Tag R$ ${safeToll.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (Total R$ ${totalAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}) registrado para ${vehicle.driver || 'motorista'}.`
+          : `Aluguel semanal de R$ ${totalAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} registrado para ${vehicle.driver || 'motorista'}.`,
       eventKey: 'payment_registered',
     });
 
-    if (!isCurrentMonth(newPaymentDate)) {
+    const selectedMonthKey = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
+    const newPayMonthKey = typeof newPaymentDate === 'string' && newPaymentDate.length >= 7 ? newPaymentDate.slice(0, 7) : '';
+    if (newPayMonthKey && newPayMonthKey > selectedMonthKey) {
+      setShowFuturePayments(true);
+    } else if (!isCurrentMonth(newPaymentDate)) {
       setShowArchivedPayments(true);
     }
 
     setNewPaymentAmount(0);
+    setNewPaymentTollAmount(0);
     setShowAddPayment(false);
   };
 
@@ -1653,21 +1792,66 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
 
   const handleEditPayment = (paymentId: string, newAmount: number) => {
     const currentPayments = vehicle.weeklyPayments || [];
-    onUpdateVehicle({
-      ...vehicle,
-      weeklyPayments: currentPayments.map((p) =>
-        p.id === paymentId
-          ? {
-              ...p,
-              amount: newAmount,
-              isManualAmount: true,
-              isProportional: undefined,
-              proportionalDays: undefined,
-              proportionalBaseDate: undefined,
-            }
-          : p
-      ),
+    const updatedPayments = currentPayments.map((p) => {
+      if (p.id !== paymentId) return p;
+      const existingToll = Number(p.tollAmount) || 0;
+      const updatedBase = existingToll > 0 ? Math.max(0, roundCurrencyVal(newAmount - existingToll)) : undefined;
+      return {
+        ...p,
+        amount: newAmount,
+        ...(existingToll > 0 ? { weeklyBaseAmount: updatedBase } : {}),
+        isManualAmount: true,
+        isProportional: undefined,
+        proportionalDays: undefined,
+        proportionalBaseDate: undefined,
+      };
     });
+    const updatedVehicle: Vehicle = {
+      ...vehicle,
+      weeklyPayments: updatedPayments,
+    };
+    const nextTarget = getNextTargetPendingPayment(updatedVehicle);
+    if (nextTarget) {
+      setPaymentWhatsAppAmount(getWeeklyBaseFromPayment(nextTarget, updatedVehicle));
+      setPaymentWhatsAppTollAmount(Number(nextTarget.tollAmount) || 0);
+      setPaymentWhatsAppDueDate(nextTarget.date);
+    }
+    onUpdateVehicle(updatedVehicle);
+  };
+
+  const handleEditPaymentToll = (paymentId: string, newTollAmount: number) => {
+    const safeToll = Math.max(0, roundCurrencyVal(newTollAmount));
+    const currentPayments = vehicle.weeklyPayments || [];
+    const updatedPayments = currentPayments.map((p) => {
+      if (p.id !== paymentId) return p;
+      const baseAmt = getWeeklyBaseFromPayment(p, vehicle);
+      const newTotal = roundCurrencyVal(baseAmt + safeToll);
+      return {
+        ...p,
+        amount: newTotal,
+        weeklyBaseAmount: safeToll > 0 ? baseAmt : undefined,
+        tollAmount: safeToll > 0 ? safeToll : undefined,
+      };
+    });
+    const updatedVehicle: Vehicle = {
+      ...vehicle,
+      weeklyPayments: updatedPayments,
+    };
+    const nextTarget = getNextTargetPendingPayment(updatedVehicle);
+    if (nextTarget) {
+      const nextBase = getWeeklyBaseFromPayment(nextTarget, updatedVehicle);
+      const nextToll = Number(nextTarget.tollAmount) || 0;
+      setPaymentWhatsAppAmount(nextBase);
+      setPaymentWhatsAppTollAmount(nextToll);
+      setPaymentWhatsAppDueDate(nextTarget.date);
+      if (showPaymentWhatsApp) {
+        setCustomPaymentMsgText(
+          buildPaymentWhatsAppMessage(paymentWhatsAppType, nextBase, nextToll, nextTarget.date)
+        );
+      }
+    }
+    onUpdateVehicle(updatedVehicle);
+    setEditingTollPaymentId(null);
   };
 
   const handleEditPaymentDate = (paymentId: string, newDate: string) => {
@@ -1690,7 +1874,8 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     };
     const nextTarget = getNextTargetPendingPayment(updatedVehicle);
     if (nextTarget) {
-      setPaymentWhatsAppAmount(nextTarget.amount);
+      setPaymentWhatsAppAmount(getWeeklyBaseFromPayment(nextTarget, updatedVehicle));
+      setPaymentWhatsAppTollAmount(Number(nextTarget.tollAmount) || 0);
       setPaymentWhatsAppDueDate(nextTarget.date);
     }
     onUpdateVehicle(updatedVehicle);
@@ -2009,7 +2194,7 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
       createdAt: new Date().toISOString()
     }));
     
-    if (!isPreview && !isQuotaExhausted) {
+    if (isCloudConnectionAllowed && !isPreview && !isQuotaExhausted && assertCloudConnectionAllowed('saveVistoriaRequest')) {
       try {
         setDoc(doc(db, 'vistoriaRequests', vistoriaRequestToken), pendingRequest).catch(() => {});
       } catch (err) {
@@ -2740,25 +2925,19 @@ _Enviado via sistema de gestão de frota._`;
                     setShowPaymentWhatsApp(true);
                     setShowAddPayment(false);
                     const nextTarget = getNextTargetPendingPayment(vehicle);
-                    const targetAmt = nextTarget?.amount || vehicle.valorSemanal || paymentWhatsAppAmount || vehicle.valorRecebido || 0;
+                    const targetBaseAmt = nextTarget
+                      ? getWeeklyBaseFromPayment(nextTarget, vehicle)
+                      : (vehicle.valorSemanal || paymentWhatsAppAmount || vehicle.valorRecebido || 0);
+                    const targetTollAmt = nextTarget ? (Number(nextTarget.tollAmount) || 0) : paymentWhatsAppTollAmount;
                     const targetDueDate = nextTarget?.date || paymentWhatsAppDueDate;
-                    setPaymentWhatsAppAmount(targetAmt);
+                    setPaymentWhatsAppAmount(targetBaseAmt);
+                    setPaymentWhatsAppTollAmount(targetTollAmt);
                     setPaymentWhatsAppDueDate(targetDueDate);
-                    const type = paymentWhatsAppType;
-                    const rawTpl = localStorage.getItem(`fleet_payment_msg_${type}`) || DEFAULT_PAYMENT_TEMPLATES[type];
-                    const text = formatPaymentTemplateText(
-                      rawTpl,
-                      vehicle.driver || '',
-                      vehicle.brand || '',
-                      vehicle.model || '',
-                      vehicle.plate || '',
-                      targetAmt,
-                      targetDueDate,
-                      undefined,
-                      vehicle.id,
-                      undefined,
-                      undefined,
-                      { templateKey: type }
+                    const text = buildPaymentWhatsAppMessage(
+                      paymentWhatsAppType,
+                      targetBaseAmt,
+                      targetTollAmt,
+                      targetDueDate
                     );
                     setCustomPaymentMsgText(text);
                   }}
@@ -4672,27 +4851,19 @@ _Enviado via sistema de gestão de frota._`;
                       setSharingVistoria(null);
                       if (nextState) {
                         const nextTarget = getNextTargetPendingPayment(vehicle);
-                        const targetAmount = nextTarget?.amount || paymentWhatsAppAmount || vehicle.valorSemanal || vehicle.valorRecebido || 0;
+                        const targetBaseAmt = nextTarget
+                          ? getWeeklyBaseFromPayment(nextTarget, vehicle)
+                          : (paymentWhatsAppAmount || vehicle.valorSemanal || vehicle.valorRecebido || 0);
+                        const targetTollAmt = nextTarget ? (Number(nextTarget.tollAmount) || 0) : paymentWhatsAppTollAmount;
                         const targetDueDate = nextTarget?.date || paymentWhatsAppDueDate;
-                        if (nextTarget) {
-                          setPaymentWhatsAppAmount(nextTarget.amount);
-                          setPaymentWhatsAppDueDate(nextTarget.date);
-                        }
-                        const type = paymentWhatsAppType;
-                        const rawTpl = localStorage.getItem(`fleet_payment_msg_${type}`) || DEFAULT_PAYMENT_TEMPLATES[type];
-                        const text = formatPaymentTemplateText(
-                          rawTpl,
-                          vehicle.driver || '',
-                          vehicle.brand || '',
-                          vehicle.model || '',
-                          vehicle.plate || '',
-                          targetAmount,
-                          targetDueDate,
-                          undefined,
-                          vehicle.id,
-                          undefined,
-                          undefined,
-                          { templateKey: type }
+                        setPaymentWhatsAppAmount(targetBaseAmt);
+                        setPaymentWhatsAppTollAmount(targetTollAmt);
+                        setPaymentWhatsAppDueDate(targetDueDate);
+                        const text = buildPaymentWhatsAppMessage(
+                          paymentWhatsAppType,
+                          targetBaseAmt,
+                          targetTollAmt,
+                          targetDueDate
                         );
                         setCustomPaymentMsgText(text);
                       }
@@ -4727,6 +4898,7 @@ _Enviado via sistema de gestão de frota._`;
                       setSharingVistoria(null);
                       if (nextState) {
                         setNewPaymentDate(new Date().toISOString().split('T')[0]);
+                        setNewPaymentTollAmount(0);
                         if (vehicle.valorSemanal) {
                           setNewPaymentAmount(vehicle.valorSemanal);
                         }
@@ -4775,7 +4947,8 @@ _Enviado via sistema de gestão de frota._`;
                           );
                           const nextTarget = getNextTargetPendingPayment(syncedVehicle);
                           if (nextTarget) {
-                            setPaymentWhatsAppAmount(nextTarget.amount);
+                            setPaymentWhatsAppAmount(getWeeklyBaseFromPayment(nextTarget, syncedVehicle));
+                            setPaymentWhatsAppTollAmount(Number(nextTarget.tollAmount) || 0);
                             setPaymentWhatsAppDueDate(nextTarget.date);
                           }
                           onUpdateVehicle(syncedVehicle);
@@ -4827,22 +5000,14 @@ _Enviado via sistema de gestão de frota._`;
                         type="button"
                         onClick={() => {
                           setPaymentWhatsAppType('lembrete');
-                          const rawTpl = getWhatsAppTemplate('lembrete');
-                          const text = formatPaymentTemplateText(
-                            rawTpl,
-                            vehicle.driver || '',
-                            vehicle.brand || '',
-                            vehicle.model || '',
-                            vehicle.plate || '',
-                            paymentWhatsAppAmount || vehicle.valorRecebido || 0,
-                            paymentWhatsAppDueDate,
-                            undefined,
-                            vehicle.id,
-                            undefined,
-                            undefined,
-                            { templateKey: 'lembrete' }
+                          setCustomPaymentMsgText(
+                            buildPaymentWhatsAppMessage(
+                              'lembrete',
+                              paymentWhatsAppAmount || vehicle.valorRecebido || 0,
+                              paymentWhatsAppTollAmount,
+                              paymentWhatsAppDueDate
+                            )
                           );
-                          setCustomPaymentMsgText(text);
                         }}
                         className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           paymentWhatsAppType === 'lembrete'
@@ -4858,22 +5023,14 @@ _Enviado via sistema de gestão de frota._`;
                         type="button"
                         onClick={() => {
                           setPaymentWhatsAppType('hoje');
-                          const rawTpl = getWhatsAppTemplate('hoje');
-                          const text = formatPaymentTemplateText(
-                            rawTpl,
-                            vehicle.driver || '',
-                            vehicle.brand || '',
-                            vehicle.model || '',
-                            vehicle.plate || '',
-                            paymentWhatsAppAmount || vehicle.valorRecebido || 0,
-                            paymentWhatsAppDueDate,
-                            undefined,
-                            vehicle.id,
-                            undefined,
-                            undefined,
-                            { templateKey: 'hoje' }
+                          setCustomPaymentMsgText(
+                            buildPaymentWhatsAppMessage(
+                              'hoje',
+                              paymentWhatsAppAmount || vehicle.valorRecebido || 0,
+                              paymentWhatsAppTollAmount,
+                              paymentWhatsAppDueDate
+                            )
                           );
-                          setCustomPaymentMsgText(text);
                         }}
                         className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           paymentWhatsAppType === 'hoje'
@@ -4889,22 +5046,14 @@ _Enviado via sistema de gestão de frota._`;
                         type="button"
                         onClick={() => {
                           setPaymentWhatsAppType('atrasado');
-                          const rawTpl = getWhatsAppTemplate('atrasado');
-                          const text = formatPaymentTemplateText(
-                            rawTpl,
-                            vehicle.driver || '',
-                            vehicle.brand || '',
-                            vehicle.model || '',
-                            vehicle.plate || '',
-                            paymentWhatsAppAmount || vehicle.valorRecebido || 0,
-                            paymentWhatsAppDueDate,
-                            undefined,
-                            vehicle.id,
-                            undefined,
-                            undefined,
-                            { templateKey: 'atrasado' }
+                          setCustomPaymentMsgText(
+                            buildPaymentWhatsAppMessage(
+                              'atrasado',
+                              paymentWhatsAppAmount || vehicle.valorRecebido || 0,
+                              paymentWhatsAppTollAmount,
+                              paymentWhatsAppDueDate
+                            )
                           );
-                          setCustomPaymentMsgText(text);
                         }}
                         className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           paymentWhatsAppType === 'atrasado'
@@ -4920,28 +5069,14 @@ _Enviado via sistema de gestão de frota._`;
                         type="button"
                         onClick={() => {
                           setPaymentWhatsAppType('atrasado_com_juros');
-                          const rawTpl = getWhatsAppTemplate('atrasado_com_juros');
-                          const targetDateForMonth = paymentWhatsAppDueDate ? new Date(paymentWhatsAppDueDate + 'T12:00:00') : new Date();
-                          const daysInMonth = new Date(targetDateForMonth.getFullYear(), targetDateForMonth.getMonth() + 1, 0).getDate();
-                          const amt = paymentWhatsAppAmount || vehicle.valorRecebido || 0;
-                          const jurosMora = amt * (jurosMoraPercentage / 100);
-                          const jurosMoratorios = amt * (jurosMoratoriosPercentage / 100 / daysInMonth) * diasAtraso;
-                          const calculatedJuros = jurosMora + jurosMoratorios;
-                          const text = formatPaymentTemplateText(
-                            rawTpl,
-                            vehicle.driver || '',
-                            vehicle.brand || '',
-                            vehicle.model || '',
-                            vehicle.plate || '',
-                            amt,
-                            paymentWhatsAppDueDate,
-                            undefined,
-                            vehicle.id,
-                            calculatedJuros,
-                            diasAtraso,
-                            { templateKey: 'atrasado_com_juros' }
+                          setCustomPaymentMsgText(
+                            buildPaymentWhatsAppMessage(
+                              'atrasado_com_juros',
+                              paymentWhatsAppAmount || vehicle.valorRecebido || 0,
+                              paymentWhatsAppTollAmount,
+                              paymentWhatsAppDueDate
+                            )
                           );
-                          setCustomPaymentMsgText(text);
                         }}
                         className={`py-1.5 px-1.5 rounded-lg border text-[10px] font-bold transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           paymentWhatsAppType === 'atrasado_com_juros'
@@ -4957,22 +5092,14 @@ _Enviado via sistema de gestão de frota._`;
                         type="button"
                         onClick={() => {
                           setPaymentWhatsAppType('bloqueado');
-                          const rawTpl = getWhatsAppTemplate('bloqueado');
-                          const text = formatPaymentTemplateText(
-                            rawTpl,
-                            vehicle.driver || '',
-                            vehicle.brand || '',
-                            vehicle.model || '',
-                            vehicle.plate || '',
-                            paymentWhatsAppAmount || vehicle.valorRecebido || 0,
-                            paymentWhatsAppDueDate,
-                            undefined,
-                            vehicle.id,
-                            undefined,
-                            undefined,
-                            { templateKey: 'bloqueado' }
+                          setCustomPaymentMsgText(
+                            buildPaymentWhatsAppMessage(
+                              'bloqueado',
+                              paymentWhatsAppAmount || vehicle.valorRecebido || 0,
+                              paymentWhatsAppTollAmount,
+                              paymentWhatsAppDueDate
+                            )
                           );
-                          setCustomPaymentMsgText(text);
                         }}
                         className={`py-1.5 px-1.5 rounded-lg border text-[10px] font-bold transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           paymentWhatsAppType === 'bloqueado'
@@ -4988,23 +5115,15 @@ _Enviado via sistema de gestão de frota._`;
                         type="button"
                         onClick={() => {
                           setPaymentWhatsAppType('renovacao');
-                          const rawTpl = getWhatsAppTemplate('renovacao');
                           const renewalDate = vehicle.endDate || paymentWhatsAppDueDate;
-                          const text = formatPaymentTemplateText(
-                            rawTpl,
-                            vehicle.driver || '',
-                            vehicle.brand || '',
-                            vehicle.model || '',
-                            vehicle.plate || '',
-                            paymentWhatsAppAmount || vehicle.valorSemanal || vehicle.valorRecebido || 0,
-                            renewalDate,
-                            undefined,
-                            vehicle.id,
-                            undefined,
-                            undefined,
-                            { templateKey: 'renovacao' }
+                          setCustomPaymentMsgText(
+                            buildPaymentWhatsAppMessage(
+                              'renovacao',
+                              paymentWhatsAppAmount || vehicle.valorSemanal || vehicle.valorRecebido || 0,
+                              paymentWhatsAppTollAmount,
+                              renewalDate
+                            )
                           );
-                          setCustomPaymentMsgText(text);
                         }}
                         className={`py-1.5 px-1.5 rounded-lg border text-[10px] font-bold transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           paymentWhatsAppType === 'renovacao'
@@ -5019,7 +5138,7 @@ _Enviado via sistema de gestão de frota._`;
                   </div>
 
                   {/* Input details */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                     <div>
                       <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
                         Telefone (WhatsApp) *
@@ -5044,150 +5163,48 @@ _Enviado via sistema de gestão de frota._`;
                       </div>
                     </div>
 
-                    <div className={paymentWhatsAppType === 'atrasado_com_juros' ? "grid grid-cols-2 gap-2" : "grid grid-cols-1"}>
-                      <div>
-                        <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
-                          Valor Semanal (R$)
-                        </label>
-                        <CurrencyInput
-                          value={paymentWhatsAppAmount}
-                          onChange={(newAmt) => {
-                            setPaymentWhatsAppAmount(newAmt);
-                            const rawTpl = localStorage.getItem(`fleet_payment_msg_${paymentWhatsAppType}`) || DEFAULT_PAYMENT_TEMPLATES[paymentWhatsAppType];
-                            const targetDateForMonth = paymentWhatsAppDueDate ? new Date(paymentWhatsAppDueDate + 'T12:00:00') : new Date();
-                            const daysInMonth = new Date(targetDateForMonth.getFullYear(), targetDateForMonth.getMonth() + 1, 0).getDate();
-                            const jurosMora = newAmt * (jurosMoraPercentage / 100);
-                            const jurosMoratorios = newAmt * (jurosMoratoriosPercentage / 100 / daysInMonth) * diasAtraso;
-                            const calculatedJuros = (paymentWhatsAppType === 'atrasado_com_juros') ? (jurosMora + jurosMoratorios) : 0;
-                            const text = formatPaymentTemplateText(
-                              rawTpl,
-                              vehicle.driver || '',
-                              vehicle.brand || '',
-                              vehicle.model || '',
-                              vehicle.plate || '',
+                    <div>
+                      <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
+                        Valor Semanal (R$)
+                      </label>
+                      <CurrencyInput
+                        value={paymentWhatsAppAmount}
+                        onChange={(newAmt) => {
+                          setPaymentWhatsAppAmount(newAmt);
+                          setCustomPaymentMsgText(
+                            buildPaymentWhatsAppMessage(
+                              paymentWhatsAppType,
                               newAmt,
-                              paymentWhatsAppDueDate,
-                              undefined,
-                              vehicle.id,
-                              calculatedJuros,
-                              diasAtraso,
-                              { templateKey: paymentWhatsAppType }
-                            );
-                            setCustomPaymentMsgText(text);
-                          }}
-                          placeholder="0,00"
-                          className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white focus:outline-hidden focus:border-emerald-500 font-mono"
-                        />
-                      </div>
-                      {paymentWhatsAppType === 'atrasado_com_juros' && (
-                        <div className="grid grid-cols-3 gap-2">
-                          <div>
-                            <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
-                              Multa Mora (%)
-                            </label>
-                            <input
-                              type="number"
-                              value={jurosMoraPercentage}
-                              onChange={(e) => {
-                                const newPct = Number(e.target.value);
-                                setJurosMoraPercentage(newPct);
-                                const rawTpl = localStorage.getItem(`fleet_payment_msg_${paymentWhatsAppType}`) || DEFAULT_PAYMENT_TEMPLATES[paymentWhatsAppType];
-                                const targetDateForMonth = paymentWhatsAppDueDate ? new Date(paymentWhatsAppDueDate + 'T12:00:00') : new Date();
-                                const daysInMonth = new Date(targetDateForMonth.getFullYear(), targetDateForMonth.getMonth() + 1, 0).getDate();
-                                const jurosMora = (paymentWhatsAppAmount * (newPct / 100));
-                                const jurosMoratorios = (paymentWhatsAppAmount * (jurosMoratoriosPercentage / 100 / daysInMonth) * diasAtraso);
-                                const calculatedJuros = jurosMora + jurosMoratorios;
-                                const text = formatPaymentTemplateText(
-                                  rawTpl,
-                                  vehicle.driver || '',
-                                  vehicle.brand || '',
-                                  vehicle.model || '',
-                                  vehicle.plate || '',
-                                  paymentWhatsAppAmount,
-                                  paymentWhatsAppDueDate,
-                                  undefined,
-                                  vehicle.id,
-                                  calculatedJuros,
-                                  diasAtraso,
-                                  { templateKey: paymentWhatsAppType }
-                                );
-                                setCustomPaymentMsgText(text);
-                              }}
-                              className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white focus:outline-hidden focus:border-emerald-500 font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
-                              Juros Mensal (%)
-                            </label>
-                            <input
-                              type="number"
-                              value={jurosMoratoriosPercentage}
-                              onChange={(e) => {
-                                const newPct = Number(e.target.value);
-                                setJurosMoratoriosPercentage(newPct);
-                                const rawTpl = localStorage.getItem(`fleet_payment_msg_${paymentWhatsAppType}`) || DEFAULT_PAYMENT_TEMPLATES[paymentWhatsAppType];
-                                const targetDateForMonth = paymentWhatsAppDueDate ? new Date(paymentWhatsAppDueDate + 'T12:00:00') : new Date();
-                                const daysInMonth = new Date(targetDateForMonth.getFullYear(), targetDateForMonth.getMonth() + 1, 0).getDate();
-                                const jurosMora = (paymentWhatsAppAmount * (jurosMoraPercentage / 100));
-                                const jurosMoratorios = (paymentWhatsAppAmount * (newPct / 100 / daysInMonth) * diasAtraso);
-                                const calculatedJuros = jurosMora + jurosMoratorios;
-                                const text = formatPaymentTemplateText(
-                                  rawTpl,
-                                  vehicle.driver || '',
-                                  vehicle.brand || '',
-                                  vehicle.model || '',
-                                  vehicle.plate || '',
-                                  paymentWhatsAppAmount,
-                                  paymentWhatsAppDueDate,
-                                  undefined,
-                                  vehicle.id,
-                                  calculatedJuros,
-                                  diasAtraso,
-                                  { templateKey: paymentWhatsAppType }
-                                );
-                                setCustomPaymentMsgText(text);
-                              }}
-                              className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white focus:outline-hidden focus:border-emerald-500 font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
-                              Dias Atraso
-                            </label>
-                            <input
-                              type="number"
-                              value={diasAtraso}
-                              onChange={(e) => {
-                                const newDias = Number(e.target.value);
-                                setDiasAtraso(newDias);
-                                const rawTpl = localStorage.getItem(`fleet_payment_msg_${paymentWhatsAppType}`) || DEFAULT_PAYMENT_TEMPLATES[paymentWhatsAppType];
-                                const targetDateForMonth = paymentWhatsAppDueDate ? new Date(paymentWhatsAppDueDate + 'T12:00:00') : new Date();
-                                const daysInMonth = new Date(targetDateForMonth.getFullYear(), targetDateForMonth.getMonth() + 1, 0).getDate();
-                                const jurosMora = (paymentWhatsAppAmount * (jurosMoraPercentage / 100));
-                                const jurosMoratorios = (paymentWhatsAppAmount * (jurosMoratoriosPercentage / 100 / daysInMonth) * newDias);
-                                const calculatedJuros = jurosMora + jurosMoratorios;
-                                const text = formatPaymentTemplateText(
-                                  rawTpl,
-                                  vehicle.driver || '',
-                                  vehicle.brand || '',
-                                  vehicle.model || '',
-                                  vehicle.plate || '',
-                                  paymentWhatsAppAmount,
-                                  paymentWhatsAppDueDate,
-                                  undefined,
-                                  vehicle.id,
-                                  calculatedJuros,
-                                  newDias,
-                                  { templateKey: paymentWhatsAppType }
-                                );
-                                setCustomPaymentMsgText(text);
-                              }}
-                              className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white focus:outline-hidden focus:border-emerald-500 font-mono"
-                            />
-                          </div>
-                        </div>
-                      )}
+                              paymentWhatsAppTollAmount,
+                              paymentWhatsAppDueDate
+                            )
+                          );
+                        }}
+                        placeholder="0,00"
+                        className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white focus:outline-hidden focus:border-emerald-500 font-mono"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[9px] text-amber-300 block mb-0.5 font-semibold uppercase tracking-wider">
+                        Pedágio / Tag (R$)
+                      </label>
+                      <CurrencyInput
+                        value={paymentWhatsAppTollAmount}
+                        onChange={(newToll) => {
+                          setPaymentWhatsAppTollAmount(newToll);
+                          setCustomPaymentMsgText(
+                            buildPaymentWhatsAppMessage(
+                              paymentWhatsAppType,
+                              paymentWhatsAppAmount,
+                              newToll,
+                              paymentWhatsAppDueDate
+                            )
+                          );
+                        }}
+                        placeholder="0,00"
+                        className="w-full text-xs bg-black border border-amber-500/35 rounded-lg px-2.5 py-1.5 text-amber-200 focus:outline-hidden focus:border-amber-400 font-mono"
+                      />
                     </div>
 
                     <div>
@@ -5200,32 +5217,135 @@ _Enviado via sistema de gestão de frota._`;
                         onChange={(e) => {
                           const newDate = e.target.value;
                           setPaymentWhatsAppDueDate(newDate);
-                          const rawTpl = localStorage.getItem(`fleet_payment_msg_${paymentWhatsAppType}`) || DEFAULT_PAYMENT_TEMPLATES[paymentWhatsAppType];
-                          const targetDateForMonth = newDate ? new Date(newDate + 'T12:00:00') : new Date();
-                          const daysInMonth = new Date(targetDateForMonth.getFullYear(), targetDateForMonth.getMonth() + 1, 0).getDate();
-                          const jurosMora = paymentWhatsAppAmount * (jurosMoraPercentage / 100);
-                          const jurosMoratorios = paymentWhatsAppAmount * (jurosMoratoriosPercentage / 100 / daysInMonth) * diasAtraso;
-                          const calculatedJuros = (paymentWhatsAppType === 'atrasado_com_juros') ? (jurosMora + jurosMoratorios) : 0;
-                          const text = formatPaymentTemplateText(
-                            rawTpl,
-                            vehicle.driver || '',
-                            vehicle.brand || '',
-                            vehicle.model || '',
-                            vehicle.plate || '',
-                            paymentWhatsAppAmount,
-                            newDate,
-                            undefined,
-                            vehicle.id,
-                            calculatedJuros,
-                            diasAtraso,
-                            { templateKey: paymentWhatsAppType }
+                          setCustomPaymentMsgText(
+                            buildPaymentWhatsAppMessage(
+                              paymentWhatsAppType,
+                              paymentWhatsAppAmount,
+                              paymentWhatsAppTollAmount,
+                              newDate
+                            )
                           );
-                          setCustomPaymentMsgText(text);
                         }}
                         className="w-full text-xs bg-black border border-white/15 rounded-lg px-2 py-1.5 text-white focus:outline-hidden focus:border-emerald-500 font-mono"
                       />
                     </div>
                   </div>
+
+                  {/* Resumo Semanal + Pedágio/Tag & Inclusão na Parcela */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[10px]">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-gray-300">
+                        Semanal: <strong className="font-mono text-white">{formatBRL(paymentWhatsAppAmount)}</strong>
+                      </span>
+                      <span className="text-amber-300">
+                        + Pedágio/Tag: <strong className="font-mono">{formatBRL(paymentWhatsAppTollAmount)}</strong>
+                      </span>
+                      <span className="text-emerald-300 font-bold">
+                        = Total: <strong className="font-mono">{formatBRL(roundCurrencyVal(paymentWhatsAppAmount + paymentWhatsAppTollAmount))}</strong>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const changed = syncWhatsAppValuesToPendingPayment(
+                          paymentWhatsAppAmount,
+                          paymentWhatsAppTollAmount,
+                          paymentWhatsAppDueDate,
+                          true
+                        );
+                        setPaymentTemplateSavedStatus(
+                          changed
+                            ? '✅ Pedágio/Tag incluído junto à parcela semanal!'
+                            : '✅ Valor semanal + pedágio/tag já está atualizado na parcela!'
+                        );
+                        setTimeout(() => setPaymentTemplateSavedStatus(null), 2500);
+                      }}
+                      className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 font-bold text-[9px] transition-all cursor-pointer"
+                      title="Salvar este valor (Semanal + Pedágio/Tag) na parcela semanal correspondente"
+                    >
+                      Incluir na Semanal
+                    </button>
+                  </div>
+
+                  {paymentWhatsAppType === 'atrasado_com_juros' && (
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
+                          Multa Mora (%)
+                        </label>
+                        <input
+                          type="number"
+                          value={jurosMoraPercentage}
+                          onChange={(e) => {
+                            const newPct = Number(e.target.value);
+                            setJurosMoraPercentage(newPct);
+                            setCustomPaymentMsgText(
+                              buildPaymentWhatsAppMessage(
+                                paymentWhatsAppType,
+                                paymentWhatsAppAmount,
+                                paymentWhatsAppTollAmount,
+                                paymentWhatsAppDueDate,
+                                newPct,
+                                jurosMoratoriosPercentage,
+                                diasAtraso
+                              )
+                            );
+                          }}
+                          className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white focus:outline-hidden focus:border-emerald-500 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
+                          Juros Mensal (%)
+                        </label>
+                        <input
+                          type="number"
+                          value={jurosMoratoriosPercentage}
+                          onChange={(e) => {
+                            const newPct = Number(e.target.value);
+                            setJurosMoratoriosPercentage(newPct);
+                            setCustomPaymentMsgText(
+                              buildPaymentWhatsAppMessage(
+                                paymentWhatsAppType,
+                                paymentWhatsAppAmount,
+                                paymentWhatsAppTollAmount,
+                                paymentWhatsAppDueDate,
+                                jurosMoraPercentage,
+                                newPct,
+                                diasAtraso
+                              )
+                            );
+                          }}
+                          className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white focus:outline-hidden focus:border-emerald-500 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
+                          Dias Atraso
+                        </label>
+                        <input
+                          type="number"
+                          value={diasAtraso}
+                          onChange={(e) => {
+                            const newDias = Number(e.target.value);
+                            setDiasAtraso(newDias);
+                            setCustomPaymentMsgText(
+                              buildPaymentWhatsAppMessage(
+                                paymentWhatsAppType,
+                                paymentWhatsAppAmount,
+                                paymentWhatsAppTollAmount,
+                                paymentWhatsAppDueDate,
+                                jurosMoraPercentage,
+                                jurosMoratoriosPercentage,
+                                newDias
+                              )
+                            );
+                          }}
+                          className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white focus:outline-hidden focus:border-emerald-500 font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {/* Textarea */}
                   <div>
@@ -5284,6 +5404,13 @@ _Enviado via sistema de gestão de frota._`;
                           }
 
 
+                          syncWhatsAppValuesToPendingPayment(
+                            paymentWhatsAppAmount,
+                            paymentWhatsAppTollAmount,
+                            paymentWhatsAppDueDate,
+                            false
+                          );
+
                           const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(customPaymentMsgText)}`;
                           const a = document.createElement('a');
                           a.href = url;
@@ -5305,7 +5432,7 @@ _Enviado via sistema de gestão de frota._`;
 
               {showAddPayment && (
                 <div className="p-3 bg-neutral-900 rounded-lg border border-white/10 space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div>
                       <label className="text-[9px] text-gray-400 block mb-0.5">Data</label>
                       <input
@@ -5316,7 +5443,7 @@ _Enviado via sistema de gestão de frota._`;
                       />
                     </div>
                     <div>
-                      <label className="text-[9px] text-gray-400 block mb-0.5">Valor (R$)</label>
+                      <label className="text-[9px] text-gray-400 block mb-0.5">Valor Semanal (R$)</label>
                       <CurrencyInput
                         value={newPaymentAmount}
                         onChange={setNewPaymentAmount}
@@ -5325,34 +5452,69 @@ _Enviado via sistema de gestão de frota._`;
                         autoFocus
                       />
                     </div>
+                    <div>
+                      <label className="text-[9px] text-amber-300 block mb-0.5">Pedágio / Tag (R$)</label>
+                      <CurrencyInput
+                        value={newPaymentTollAmount}
+                        onChange={setNewPaymentTollAmount}
+                        placeholder="0,00"
+                        className="w-full text-xs bg-black border border-amber-500/35 rounded-md px-2 py-1 text-amber-200 focus:outline-hidden focus:border-amber-400 font-mono"
+                      />
+                    </div>
                   </div>
-                  <div className="flex justify-end gap-1.5 text-[10px] pt-1">
-                    <button
-                      onClick={() => {
-                        setShowAddPayment(false);
-                        setNewPaymentAmount(0);
-                      }}
-                      className="px-2 py-1 text-gray-400 hover:text-white"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      onClick={handleAddPayment}
-                      className="px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded font-bold"
-                    >
-                      Adicionar
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] pt-1">
+                    <span className="text-gray-300">
+                      Total c/ Pedágio:{' '}
+                      <strong className="font-mono text-emerald-400">
+                        {formatBRL(roundCurrencyVal((Number(newPaymentAmount) || 0) + (Number(newPaymentTollAmount) || 0)))}
+                      </strong>
+                    </span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddPayment(false);
+                          setNewPaymentAmount(0);
+                          setNewPaymentTollAmount(0);
+                        }}
+                        className="px-2 py-1 text-gray-400 hover:text-white"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAddPayment}
+                        className="px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded font-bold cursor-pointer"
+                      >
+                        Adicionar
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
 
-              {/* Pagamentos do Mês Sempre Visível + Meses Anteriores Arquivados */}
+              {/* Pagamentos do Mês Sempre Visível + Meses Futuros + Meses Anteriores Arquivados */}
               {(() => {
                 const nowLocal = new Date();
                 const todayLocalIso = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+                const selectedMonthKey = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
+                const getMonthKey = (dateStr?: string) =>
+                  typeof dateStr === 'string' && dateStr.length >= 7 ? dateStr.slice(0, 7) : '';
+
                 const allPayments = (vehicle.weeklyPayments || []).slice().sort((a, b) => b.date.localeCompare(a.date));
                 const currentMonthPayments = allPayments.filter((wp) => isCurrentMonth(wp.date));
-                const archivedPayments = allPayments.filter((wp) => !isCurrentMonth(wp.date));
+                const archivedPayments = allPayments.filter((wp) => {
+                  const mk = getMonthKey(wp.date);
+                  return mk !== '' && mk < selectedMonthKey;
+                });
+                const futurePayments = allPayments
+                  .filter((wp) => {
+                    const mk = getMonthKey(wp.date);
+                    return mk !== '' && mk > selectedMonthKey;
+                  })
+                  .slice()
+                  .sort((a, b) => a.date.localeCompare(b.date));
+
                 const archivedOverdueCount = archivedPayments.filter(
                   (p) => !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p) && p.date < todayLocalIso
                 ).length;
@@ -5369,143 +5531,256 @@ _Enviado via sistema de gestão de frota._`;
                   year: 'numeric',
                 });
 
-                const renderPaymentRow = (p: WeeklyPayment, isArchivedRow: boolean) => {
+                const firstWeeklyTollIds = new Set<string>();
+                const registerFirstWeeklyTollForList = (list: WeeklyPayment[]) => {
+                  const activeAsc = list
+                    .filter((wp) => !isWeeklyPaymentPreviousContract(wp))
+                    .slice()
+                    .sort((a, b) => a.date.localeCompare(b.date));
+                  if (activeAsc.length === 0) return;
+                  const existingToll = activeAsc.find((wp) => (Number(wp.tollAmount) || 0) > 0);
+                  const target =
+                    existingToll ||
+                    activeAsc.find((wp) => !isWeeklyPaymentPaid(wp)) ||
+                    activeAsc[0];
+                  if (target?.id) {
+                    firstWeeklyTollIds.add(target.id);
+                  }
+                };
+                registerFirstWeeklyTollForList(currentMonthPayments);
+                const futureMonthKeys = Array.from(new Set(futurePayments.map((wp) => getMonthKey(wp.date)).filter(Boolean)));
+                for (const mk of futureMonthKeys) {
+                  registerFirstWeeklyTollForList(futurePayments.filter((wp) => getMonthKey(wp.date) === mk));
+                }
+
+                const renderPaymentRow = (p: WeeklyPayment, sectionType: 'current' | 'archived' | 'future') => {
+                  const isArchivedRow = sectionType === 'archived';
+                  const isFutureRow = sectionType === 'future';
                   const isPaid = isWeeklyPaymentPaid(p);
                   const isPrevContract = isWeeklyPaymentPreviousContract(p);
                   const dateObj = new Date(p.date + 'T12:00:00');
                   const monthYearStr = dateObj.toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' });
                   const isOverdue = !isPaid && !isPrevContract && p.date < todayLocalIso;
                   const isDueToday = !isPaid && !isPrevContract && p.date === todayLocalIso;
+                  const tollVal = Number(p.tollAmount) || 0;
+                  const canAddSingleToll =
+                    !isArchivedRow &&
+                    !isPrevContract &&
+                    tollVal <= 0 &&
+                    firstWeeklyTollIds.has(p.id);
 
                   return (
                     <div
                       key={p.id}
-                      className={`flex justify-between items-center text-[11px] py-1.5 px-2 rounded-lg border transition-colors gap-2 ${
+                      className={`p-2.5 sm:p-3 rounded-xl border transition-colors space-y-2 ${
                         isPrevContract
                           ? 'bg-teal-950/15 border-teal-500/20 hover:bg-teal-950/25'
                           : !isPaid
                           ? isOverdue
-                            ? 'bg-rose-950/20 border-rose-500/20 hover:bg-rose-950/30'
+                            ? 'bg-rose-950/20 border-rose-500/25 hover:bg-rose-950/30'
                             : isDueToday
-                            ? 'bg-amber-950/20 border-amber-500/25 hover:bg-amber-950/30'
+                            ? 'bg-amber-950/20 border-amber-500/30 hover:bg-amber-950/30'
                             : 'bg-white/[0.02] border-white/10 hover:bg-white/[0.04]'
                           : isArchivedRow
-                          ? 'bg-purple-950/15 hover:bg-purple-950/25 border-purple-500/10'
-                          : 'bg-emerald-950/10 border-emerald-500/10 hover:bg-emerald-950/20'
+                          ? 'bg-purple-950/15 hover:bg-purple-950/25 border-purple-500/15'
+                          : 'bg-emerald-950/10 border-emerald-500/15 hover:bg-emerald-950/20'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                        <input
-                          type="date"
-                          value={p.date}
-                          onChange={(e) => handleEditPaymentDate(p.id, e.target.value)}
-                          className="bg-black/40 border border-white/10 rounded px-1.5 py-0.5 text-[10px] text-gray-200 font-mono focus:outline-hidden focus:border-blue-500 scheme-dark cursor-pointer"
-                          title="Editar data do pagamento"
-                        />
-                        {isPrevContract ? (
-                          <span className="text-[9px] bg-teal-500/15 text-teal-300 border border-teal-500/25 px-1.5 py-0.2 rounded font-bold">
-                            ✓ Pago (Contrato Anterior)
-                          </span>
-                        ) : isPaid ? (
-                          <span className="text-[9px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 px-1.5 py-0.2 rounded font-bold">
-                            ✓ Pago{p.paidDate && p.paidDate !== p.date ? ` em ${new Date(p.paidDate + 'T12:00:00').toLocaleDateString('pt-BR')}` : ''}
-                          </span>
-                        ) : isOverdue ? (
-                          <span className="text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1.5 py-0.2 rounded font-bold">
-                            Atrasado
-                          </span>
-                        ) : isDueToday ? (
-                          <span className="text-[9px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1.5 py-0.2 rounded font-bold">
-                            Vence Hoje
-                          </span>
-                        ) : (
-                          <span className="text-[9px] bg-sky-500/15 text-sky-300 border border-sky-500/25 px-1.5 py-0.2 rounded font-bold">
-                            Previsto
-                          </span>
-                        )}
-                        {isArchivedRow && (
-                          <span className="text-[9px] bg-purple-500/20 text-purple-300 border border-purple-500/30 px-1.5 py-0.2 rounded font-mono font-bold flex items-center gap-1">
-                            <span>Arquivado ({monthYearStr})</span>
-                          </span>
-                        )}
-                        {p.isProportional && p.proportionalDays && (
-                          <span
-                            className="text-[9px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-1.5 py-0.2 rounded font-bold"
-                            title={
-                              p.proportionalBaseDate
-                                ? `Cobrança proporcional de ${p.proportionalDays} dia(s) (${new Date(p.proportionalBaseDate + 'T12:00:00').toLocaleDateString('pt-BR')} até ${new Date(p.date + 'T12:00:00').toLocaleDateString('pt-BR')})`
-                                : `Cobrança proporcional de ${p.proportionalDays} dia(s)`
-                            }
-                          >
-                            Proporcional ({p.proportionalDays}d)
-                          </span>
-                        )}
+                      {/* Linha 1: Data + Status à esquerda | Valor total à direita */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                          <input
+                            type="date"
+                            value={p.date}
+                            onChange={(e) => handleEditPaymentDate(p.id, e.target.value)}
+                            className="w-[122px] shrink-0 bg-black/50 border border-white/15 rounded-lg px-2 py-1 text-[11px] text-gray-200 font-mono focus:outline-hidden focus:border-blue-500 scheme-dark cursor-pointer"
+                            title="Editar data do pagamento"
+                          />
+                          {isPrevContract ? (
+                            <span className="text-[10px] font-bold text-teal-300 whitespace-nowrap shrink-0">
+                              ✓ Pago (Contrato Anterior)
+                            </span>
+                          ) : isPaid ? (
+                            <span className="text-[10px] font-bold text-emerald-300 whitespace-nowrap shrink-0">
+                              ✓ Pago
+                            </span>
+                          ) : isOverdue ? (
+                            <span className="text-[10px] font-bold text-rose-300 whitespace-nowrap shrink-0">
+                              • Atrasado
+                            </span>
+                          ) : isDueToday ? (
+                            <span className="text-[10px] font-bold text-amber-300 whitespace-nowrap shrink-0">
+                              • Vence Hoje
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-bold text-sky-300 whitespace-nowrap shrink-0">
+                              • Previsto
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="shrink-0 tabular-nums font-bold text-xs text-white whitespace-nowrap">
+                          <InlineEdit
+                            value={p.amount}
+                            label="Pagamento Semanal"
+                            onSave={(val) => handleEditPayment(p.id, val)}
+                          />
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <InlineEdit
-                          value={p.amount}
-                          label="Pagamento Semanal"
-                          onSave={(val) => handleEditPayment(p.id, val)}
-                        />
-                        {isPrevContract ? null : !isPaid ? (
+                      {/* Linha 2: Detalhes à esquerda | Ações sem sobreposição à direita */}
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/5 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap text-[10px] text-gray-400 min-w-0">
+                          {isPaid && !isPrevContract && p.paidDate && p.paidDate !== p.date && (
+                            <span className="whitespace-nowrap">
+                              Pago em {new Date(p.paidDate + 'T12:00:00').toLocaleDateString('pt-BR')}
+                            </span>
+                          )}
+                          {isArchivedRow && (
+                            <span className="text-purple-300 font-mono font-semibold whitespace-nowrap">
+                              Arquivado ({monthYearStr})
+                            </span>
+                          )}
+                          {isFutureRow && (
+                            <span className="text-sky-300 font-mono font-semibold whitespace-nowrap">
+                              {monthYearStr}
+                            </span>
+                          )}
+                          {p.isProportional && p.proportionalDays && (
+                            <span
+                              className="text-indigo-300 font-semibold whitespace-nowrap"
+                              title={
+                                p.proportionalBaseDate
+                                  ? `Cobrança proporcional de ${p.proportionalDays} dia(s) (${new Date(p.proportionalBaseDate + 'T12:00:00').toLocaleDateString('pt-BR')} até ${new Date(p.date + 'T12:00:00').toLocaleDateString('pt-BR')})`
+                                  : `Cobrança proporcional de ${p.proportionalDays} dia(s)`
+                              }
+                            >
+                              Proporcional ({p.proportionalDays}d)
+                            </span>
+                          )}
+                          {tollVal > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTollPaymentId(p.id);
+                                setEditingTollAmount(tollVal);
+                              }}
+                              className="text-amber-300 hover:text-amber-200 font-semibold whitespace-nowrap underline decoration-amber-500/40 underline-offset-2 cursor-pointer"
+                              title="Clique para editar ou zerar o valor de Pedágio/Tag"
+                            >
+                              Semanal {formatBRL(getWeeklyBaseFromPayment(p, vehicle))} + Pedágio {formatBRL(tollVal)}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                          {canAddSingleToll && editingTollPaymentId !== p.id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTollPaymentId(p.id);
+                                setEditingTollAmount(0);
+                              }}
+                              className="px-2 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-lg text-[10px] font-bold whitespace-nowrap cursor-pointer transition-colors"
+                              title="Adicionar Pedágio / Tag na 1ª semanal do mês"
+                            >
+                              + Pedágio
+                            </button>
+                          )}
+                          {isPrevContract ? null : !isPaid ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPaymentConfirmModal({
+                                  type: 'weekly',
+                                  title: 'Confirmar Pagamento Semanal',
+                                  amount: p.amount,
+                                  paymentId: p.id,
+                                  initialDate: todayLocalIso,
+                                });
+                              }}
+                              className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-400 text-amber-300 hover:text-slate-950 border border-amber-500/40 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap transition-all cursor-pointer"
+                              title="Escolher o dia em que foi pago no calendário e confirmar recebimento"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>Confirmar</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const { doc, fileName, whatsappText } = await generatePaymentReceiptPDF(vehicle, p);
+                                  doc.save(fileName);
+                                  let cleanPhone = (vehicle.driverPhone || '').replace(/\D/g, '');
+                                  if (cleanPhone && !cleanPhone.startsWith('55')) {
+                                    cleanPhone = '55' + cleanPhone;
+                                  }
+                                  const waUrl = cleanPhone
+                                    ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(whatsappText)}`
+                                    : `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
+                                  window.open(waUrl, '_blank');
+                                } catch (err) {
+                                  console.error('Erro ao gerar recibo:', err);
+                                }
+                              }}
+                              className="px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+                              title="Baixar Recibo em PDF e enviar confirmação no WhatsApp do motorista"
+                            >
+                              <FileText className="w-3 h-3" />
+                              <span>Recibo</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
-                              setPaymentConfirmModal({
-                                type: 'weekly',
-                                title: 'Confirmar Pagamento Semanal',
-                                amount: p.amount,
-                                paymentId: p.id,
-                                initialDate: todayLocalIso,
-                              });
-                            }}
-                            className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-400 text-amber-300 hover:text-slate-950 border border-amber-500/40 rounded text-[9px] font-bold flex items-center gap-1 transition-all cursor-pointer"
-                            title="Escolher o dia em que foi pago no calendário e confirmar recebimento"
-                          >
-                            <Check className="w-2.5 h-2.5" />
-                            <span>Confirmar</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const { doc, fileName, whatsappText } = await generatePaymentReceiptPDF(vehicle, p);
-                                doc.save(fileName);
-                                let cleanPhone = (vehicle.driverPhone || '').replace(/\D/g, '');
-                                if (cleanPhone && !cleanPhone.startsWith('55')) {
-                                  cleanPhone = '55' + cleanPhone;
-                                }
-                                const waUrl = cleanPhone
-                                  ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(whatsappText)}`
-                                  : `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
-                                window.open(waUrl, '_blank');
-                              } catch (err) {
-                                console.error('Erro ao gerar recibo:', err);
+                              if (onShowDeleteConfirm) {
+                                onShowDeleteConfirm("Excluir Pagamento?", `Deseja realmente excluir este registro de pagamento de ${formatBRL(p.amount)}?`, () => handleDeletePayment(p.id));
+                              } else if (window.confirm("Deseja realmente excluir este pagamento?")) {
+                                handleDeletePayment(p.id);
                               }
                             }}
-                            className="px-1.5 py-0.5 bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/25 rounded text-[9px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                            title="Baixar Recibo em PDF e enviar confirmação no WhatsApp do motorista"
+                            className="text-gray-500 hover:text-rose-400 transition-colors p-1 rounded cursor-pointer shrink-0"
+                            title="Excluir pagamento"
                           >
-                            <FileText className="w-2.5 h-2.5" />
-                            <span>Recibo</span>
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                        <button
-                          onClick={() => {
-                            if (onShowDeleteConfirm) {
-                              onShowDeleteConfirm("Excluir Pagamento?", `Deseja realmente excluir este registro de pagamento de ${formatBRL(p.amount)}?`, () => handleDeletePayment(p.id));
-                            } else if (window.confirm("Deseja realmente excluir este pagamento?")) {
-                              handleDeletePayment(p.id);
-                            }
-                          }}
-                          className="text-gray-500 hover:text-rose-400 transition-colors p-0.5 rounded cursor-pointer"
-                          title="Excluir pagamento"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        </div>
                       </div>
+
+                      {/* Editor inline dedicado para Pedágio/Tag (sem comprimir a linha) */}
+                      {editingTollPaymentId === p.id && (
+                        <div className="pt-2 border-t border-amber-500/25 flex flex-wrap items-center justify-between gap-2 bg-black/40 rounded-lg px-2.5 py-2">
+                          <span className="text-[10px] text-amber-300 font-bold whitespace-nowrap">
+                            Pedágio / Tag (1ª Semanal):
+                          </span>
+                          <div className="flex items-center gap-1.5 ml-auto">
+                            <CurrencyInput
+                              value={editingTollAmount}
+                              onChange={setEditingTollAmount}
+                              placeholder="0,00"
+                              className="w-24 text-xs bg-black border border-amber-500/40 rounded-md px-2 py-1 text-amber-200 font-mono focus:outline-hidden focus:border-amber-400"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleEditPaymentToll(p.id, editingTollAmount)}
+                              className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-md text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                              title="Somar Pedágio/Tag junto à semanal"
+                            >
+                              Somar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingTollPaymentId(null)}
+                              className="text-gray-400 hover:text-white p-1 cursor-pointer"
+                              title="Cancelar"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 };
@@ -5521,37 +5796,61 @@ _Enviado via sistema de gestão de frota._`;
                         </span>
                       </div>
 
-                      <div className="space-y-1.5 pr-1">
+                      <div className="space-y-2">
                         {currentMonthPayments.length === 0 ? (
                           <p className="text-[10px] text-gray-500 italic text-center py-3">
                             Nenhum pagamento registrado neste mês.
                           </p>
                         ) : (
-                          currentMonthPayments.map((p) => renderPaymentRow(p, false))
+                          currentMonthPayments.map((p) => renderPaymentRow(p, 'current'))
                         )}
                       </div>
                     </div>
 
                     {/* Totais do Mês Atual */}
                     {allPayments.length > 0 && (
-                      <div className="flex flex-col gap-1 text-[10px] text-gray-400 pt-1.5 border-t border-white/5">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                      <div className="flex flex-col gap-1.5 text-[11px] text-gray-400 pt-2 border-t border-white/5">
+                        <div className="flex items-center justify-between gap-2">
                           <span>Total Recebido no Mês ({paidMonthPayments.length} pago(s)):</span>
-                          <div className="flex items-center gap-2">
-                            {archivedPayments.length > 0 && (
-                              <span className="text-[9px] text-gray-500 font-mono">
-                                (Total Geral Pago: {formatBRL(totalAllPaid)})
-                              </span>
-                            )}
-                            <span className="font-mono text-emerald-400 font-bold text-xs">
-                              {formatBRL(totalMonthPaid)}
-                            </span>
-                          </div>
+                          <span className="font-mono tabular-nums text-emerald-400 font-bold text-xs whitespace-nowrap">
+                            {formatBRL(totalMonthPaid)}
+                          </span>
                         </div>
+                        {(archivedPayments.length > 0 || futurePayments.some((p) => isWeeklyPaymentPaid(p))) && (
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-gray-500">
+                            <span>Total Geral Pago (Histórico):</span>
+                            <span className="font-mono tabular-nums whitespace-nowrap">{formatBRL(totalAllPaid)}</span>
+                          </div>
+                        )}
                         {pendingMonthPayments.length > 0 && (
-                          <div className="flex items-center justify-between text-[10px] text-amber-300/90">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-amber-300/90">
                             <span>Em aberto / Previsto no Mês ({pendingMonthPayments.length} parcela(s)):</span>
-                            <span className="font-mono font-bold">{formatBRL(totalMonthPending)}</span>
+                            <span className="font-mono tabular-nums font-bold whitespace-nowrap">{formatBRL(totalMonthPending)}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Meses Futuros (colapsado por padrão, sem ocultar o mês atual) */}
+                    {futurePayments.length > 0 && (
+                      <div className="pt-1 border-t border-white/5 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowFuturePayments((prev) => !prev)}
+                          className="w-full text-left p-2.5 bg-sky-500/10 hover:bg-sky-500/15 border border-sky-500/25 rounded-xl text-[10px] text-sky-300 flex items-center justify-between gap-2 transition-colors cursor-pointer shadow-xs"
+                        >
+                          <span className="flex items-center gap-1.5 font-semibold flex-wrap">
+                            <Calendar className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+                            <span>Meses Futuros ({futurePayments.length})</span>
+                          </span>
+                          <span className="font-bold underline text-[9px] uppercase tracking-wide shrink-0 whitespace-nowrap">
+                            {showFuturePayments ? 'Ocultar' : 'Ver Futuros'}
+                          </span>
+                        </button>
+
+                        {showFuturePayments && (
+                          <div className="space-y-2 pt-1">
+                            {futurePayments.map((p) => renderPaymentRow(p, 'future'))}
                           </div>
                         )}
                       </div>
@@ -5563,25 +5862,25 @@ _Enviado via sistema de gestão de frota._`;
                         <button
                           type="button"
                           onClick={() => setShowArchivedPayments((prev) => !prev)}
-                          className="w-full text-left p-2 bg-amber-500/10 hover:bg-amber-500/15 border border-amber-500/25 rounded-xl text-[10px] text-amber-300 flex items-center justify-between gap-2 transition-colors cursor-pointer shadow-xs"
+                          className="w-full text-left p-2.5 bg-amber-500/10 hover:bg-amber-500/15 border border-amber-500/25 rounded-xl text-[10px] text-amber-300 flex items-center justify-between gap-2 transition-colors cursor-pointer shadow-xs"
                         >
                           <span className="flex items-center gap-1.5 font-semibold flex-wrap">
                             <Archive className="w-3.5 h-3.5 shrink-0 text-amber-400" />
                             <span>Meses Anteriores Arquivados ({archivedPayments.length})</span>
                             {archivedOverdueCount > 0 && (
-                              <span className="text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1.5 py-0.2 rounded font-bold">
+                              <span className="text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1.5 py-0.2 rounded font-bold whitespace-nowrap">
                                 {archivedOverdueCount} em atraso
                               </span>
                             )}
                           </span>
-                          <span className="font-bold underline text-[9px] uppercase tracking-wide shrink-0">
+                          <span className="font-bold underline text-[9px] uppercase tracking-wide shrink-0 whitespace-nowrap">
                             {showArchivedPayments ? 'Ocultar' : 'Ver Arquivados'}
                           </span>
                         </button>
 
                         {showArchivedPayments && (
-                          <div className="space-y-1.5 pr-1 pl-1 border-l-2 border-amber-500/20">
-                            {archivedPayments.map((p) => renderPaymentRow(p, true))}
+                          <div className="space-y-2 pt-1">
+                            {archivedPayments.map((p) => renderPaymentRow(p, 'archived'))}
                           </div>
                         )}
                       </div>
