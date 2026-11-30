@@ -616,7 +616,11 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [showAddPayment, setShowAddPayment] = useState(false);
   const [newPaymentDate, setNewPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [newPaymentAmount, setNewPaymentAmount] = useState<number>(0);
-  const [paymentViewFilter, setPaymentViewFilter] = useState<'current' | 'all'>('current');
+  const [showArchivedPayments, setShowArchivedPayments] = useState<boolean>(false);
+
+  useEffect(() => {
+    setShowArchivedPayments(false);
+  }, [currentMonth, currentYear, liveVehicle.id]);
 
   const getNextTargetPendingPayment = (targetVehicle: Vehicle = vehicle): WeeklyPayment | undefined => {
     const payments = targetVehicle.weeklyPayments || [];
@@ -1593,7 +1597,7 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     });
 
     if (!isCurrentMonth(newPaymentDate)) {
-      setPaymentViewFilter('all');
+      setShowArchivedPayments(true);
     }
 
     setNewPaymentAmount(0);
@@ -3056,11 +3060,15 @@ _Enviado via sistema de gestão de frota._`;
               >
                 <Calendar className="w-3.5 h-3.5 text-blue-400/80" />
                 <span>Pagamentos</span>
-                {vehicle.weeklyPayments && vehicle.weeklyPayments.length > 0 && (
-                  <span className="text-[10px] bg-zinc-700 text-zinc-300 px-1.5 py-0.2 rounded-full font-mono">
-                    {vehicle.weeklyPayments.length}
-                  </span>
-                )}
+                {(() => {
+                  const currentMonthCount = (vehicle.weeklyPayments || []).filter((wp) => isCurrentMonth(wp.date)).length;
+                  if (currentMonthCount <= 0) return null;
+                  return (
+                    <span className="text-[10px] bg-zinc-700 text-zinc-300 px-1.5 py-0.2 rounded-full font-mono">
+                      {currentMonthCount}
+                    </span>
+                  );
+                })()}
               </button>
               <button
                 type="button"
@@ -5338,252 +5346,247 @@ _Enviado via sistema de gestão de frota._`;
                 </div>
               )}
 
-              {/* Filtro: Mês Atual vs Histórico Completo / Retroativos */}
+              {/* Pagamentos do Mês Sempre Visível + Meses Anteriores Arquivados */}
               {(() => {
                 const nowLocal = new Date();
                 const todayLocalIso = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
                 const allPayments = (vehicle.weeklyPayments || []).slice().sort((a, b) => b.date.localeCompare(a.date));
                 const currentMonthPayments = allPayments.filter((wp) => isCurrentMonth(wp.date));
-                const otherMonthPaymentsCount = allPayments.length - currentMonthPayments.length;
-                const displayedPayments = paymentViewFilter === 'all' ? allPayments : currentMonthPayments;
+                const archivedPayments = allPayments.filter((wp) => !isCurrentMonth(wp.date));
+                const archivedOverdueCount = archivedPayments.filter(
+                  (p) => !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p) && p.date < todayLocalIso
+                ).length;
 
-                const paidDisplayedPayments = displayedPayments.filter((p) => isWeeklyPaymentPaid(p));
-                const pendingDisplayedPayments = displayedPayments.filter((p) => !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p));
-                const totalDisplayed = paidDisplayedPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
-                const totalPendingDisplayed = pendingDisplayedPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
-                const totalAll = allPayments.filter((p) => isWeeklyPaymentPaid(p)).reduce((acc, p) => acc + (p.amount || 0), 0);
+                const paidMonthPayments = currentMonthPayments.filter((p) => isWeeklyPaymentPaid(p));
+                const pendingMonthPayments = currentMonthPayments.filter(
+                  (p) => !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p)
+                );
+                const totalMonthPaid = paidMonthPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
+                const totalMonthPending = pendingMonthPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
+                const totalAllPaid = allPayments.filter((p) => isWeeklyPaymentPaid(p)).reduce((acc, p) => acc + (p.amount || 0), 0);
+                const selectedMonthLabel = new Date(currentYear, currentMonth, 1, 12, 0, 0).toLocaleDateString('pt-BR', {
+                  month: 'long',
+                  year: 'numeric',
+                });
 
-                return (
-                  <>
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 pb-1">
-                      <div className="flex items-center bg-black/60 p-0.5 rounded-lg border border-white/10 gap-1 text-[10px]">
-                        <button
-                          type="button"
-                          onClick={() => setPaymentViewFilter('current')}
-                          className={`px-2.5 py-1 rounded-md font-bold transition-all cursor-pointer ${
-                            paymentViewFilter === 'current'
-                              ? 'bg-blue-600 text-white shadow-xs'
-                              : 'text-gray-400 hover:text-white'
-                          }`}
-                        >
-                          Mês Atual ({currentMonthPayments.length})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPaymentViewFilter('all')}
-                          className={`px-2.5 py-1 rounded-md font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                            paymentViewFilter === 'all'
-                              ? 'bg-blue-600 text-white shadow-xs'
-                              : 'text-gray-400 hover:text-white'
-                          }`}
-                        >
-                          <History className="w-3.5 h-3.5 text-amber-400" />
-                          <span>Histórico Completo / Retroativos ({allPayments.length})</span>
-                        </button>
+                const renderPaymentRow = (p: WeeklyPayment, isArchivedRow: boolean) => {
+                  const isPaid = isWeeklyPaymentPaid(p);
+                  const isPrevContract = isWeeklyPaymentPreviousContract(p);
+                  const dateObj = new Date(p.date + 'T12:00:00');
+                  const monthYearStr = dateObj.toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' });
+                  const isOverdue = !isPaid && !isPrevContract && p.date < todayLocalIso;
+                  const isDueToday = !isPaid && !isPrevContract && p.date === todayLocalIso;
+
+                  return (
+                    <div
+                      key={p.id}
+                      className={`flex justify-between items-center text-[11px] py-1.5 px-2 rounded-lg border transition-colors gap-2 ${
+                        isPrevContract
+                          ? 'bg-teal-950/15 border-teal-500/20 hover:bg-teal-950/25'
+                          : !isPaid
+                          ? isOverdue
+                            ? 'bg-rose-950/20 border-rose-500/20 hover:bg-rose-950/30'
+                            : isDueToday
+                            ? 'bg-amber-950/20 border-amber-500/25 hover:bg-amber-950/30'
+                            : 'bg-white/[0.02] border-white/10 hover:bg-white/[0.04]'
+                          : isArchivedRow
+                          ? 'bg-purple-950/15 hover:bg-purple-950/25 border-purple-500/10'
+                          : 'bg-emerald-950/10 border-emerald-500/10 hover:bg-emerald-950/20'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <input
+                          type="date"
+                          value={p.date}
+                          onChange={(e) => handleEditPaymentDate(p.id, e.target.value)}
+                          className="bg-black/40 border border-white/10 rounded px-1.5 py-0.5 text-[10px] text-gray-200 font-mono focus:outline-hidden focus:border-blue-500 scheme-dark cursor-pointer"
+                          title="Editar data do pagamento"
+                        />
+                        {isPrevContract ? (
+                          <span className="text-[9px] bg-teal-500/15 text-teal-300 border border-teal-500/25 px-1.5 py-0.2 rounded font-bold">
+                            ✓ Pago (Contrato Anterior)
+                          </span>
+                        ) : isPaid ? (
+                          <span className="text-[9px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 px-1.5 py-0.2 rounded font-bold">
+                            ✓ Pago{p.paidDate && p.paidDate !== p.date ? ` em ${new Date(p.paidDate + 'T12:00:00').toLocaleDateString('pt-BR')}` : ''}
+                          </span>
+                        ) : isOverdue ? (
+                          <span className="text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1.5 py-0.2 rounded font-bold">
+                            Atrasado
+                          </span>
+                        ) : isDueToday ? (
+                          <span className="text-[9px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1.5 py-0.2 rounded font-bold">
+                            Vence Hoje
+                          </span>
+                        ) : (
+                          <span className="text-[9px] bg-sky-500/15 text-sky-300 border border-sky-500/25 px-1.5 py-0.2 rounded font-bold">
+                            Previsto
+                          </span>
+                        )}
+                        {isArchivedRow && (
+                          <span className="text-[9px] bg-purple-500/20 text-purple-300 border border-purple-500/30 px-1.5 py-0.2 rounded font-mono font-bold flex items-center gap-1">
+                            <span>Arquivado ({monthYearStr})</span>
+                          </span>
+                        )}
+                        {p.isProportional && p.proportionalDays && (
+                          <span
+                            className="text-[9px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-1.5 py-0.2 rounded font-bold"
+                            title={
+                              p.proportionalBaseDate
+                                ? `Cobrança proporcional de ${p.proportionalDays} dia(s) (${new Date(p.proportionalBaseDate + 'T12:00:00').toLocaleDateString('pt-BR')} até ${new Date(p.date + 'T12:00:00').toLocaleDateString('pt-BR')})`
+                                : `Cobrança proporcional de ${p.proportionalDays} dia(s)`
+                            }
+                          >
+                            Proporcional ({p.proportionalDays}d)
+                          </span>
+                        )}
                       </div>
 
-                      {paymentViewFilter === 'all' && (
-                        <span className="text-[10px] text-amber-300 font-mono font-medium flex items-center gap-1">
-                          <span>📜 Histórico Completo Ativo</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <InlineEdit
+                          value={p.amount}
+                          label="Pagamento Semanal"
+                          onSave={(val) => handleEditPayment(p.id, val)}
+                        />
+                        {isPrevContract ? null : !isPaid ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPaymentConfirmModal({
+                                type: 'weekly',
+                                title: 'Confirmar Pagamento Semanal',
+                                amount: p.amount,
+                                paymentId: p.id,
+                                initialDate: todayLocalIso,
+                              });
+                            }}
+                            className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-400 text-amber-300 hover:text-slate-950 border border-amber-500/40 rounded text-[9px] font-bold flex items-center gap-1 transition-all cursor-pointer"
+                            title="Escolher o dia em que foi pago no calendário e confirmar recebimento"
+                          >
+                            <Check className="w-2.5 h-2.5" />
+                            <span>Confirmar</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const { doc, fileName, whatsappText } = await generatePaymentReceiptPDF(vehicle, p);
+                                doc.save(fileName);
+                                let cleanPhone = (vehicle.driverPhone || '').replace(/\D/g, '');
+                                if (cleanPhone && !cleanPhone.startsWith('55')) {
+                                  cleanPhone = '55' + cleanPhone;
+                                }
+                                const waUrl = cleanPhone
+                                  ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(whatsappText)}`
+                                  : `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
+                                window.open(waUrl, '_blank');
+                              } catch (err) {
+                                console.error('Erro ao gerar recibo:', err);
+                              }
+                            }}
+                            className="px-1.5 py-0.5 bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/25 rounded text-[9px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Baixar Recibo em PDF e enviar confirmação no WhatsApp do motorista"
+                          >
+                            <FileText className="w-2.5 h-2.5" />
+                            <span>Recibo</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => {
+                            if (onShowDeleteConfirm) {
+                              onShowDeleteConfirm("Excluir Pagamento?", `Deseja realmente excluir este registro de pagamento de ${formatBRL(p.amount)}?`, () => handleDeletePayment(p.id));
+                            } else if (window.confirm("Deseja realmente excluir este pagamento?")) {
+                              handleDeletePayment(p.id);
+                            }
+                          }}
+                          className="text-gray-500 hover:text-rose-400 transition-colors p-0.5 rounded cursor-pointer"
+                          title="Excluir pagamento"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                };
+
+                return (
+                  <div className="space-y-3">
+                    {/* Seção sempre visível: Pagamentos do Mês Atual */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-blue-300 flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 text-blue-400" />
+                          <span>Pagamentos de {selectedMonthLabel} ({currentMonthPayments.length})</span>
                         </span>
-                      )}
+                      </div>
+
+                      <div className="space-y-1.5 pr-1">
+                        {currentMonthPayments.length === 0 ? (
+                          <p className="text-[10px] text-gray-500 italic text-center py-3">
+                            Nenhum pagamento registrado neste mês.
+                          </p>
+                        ) : (
+                          currentMonthPayments.map((p) => renderPaymentRow(p, false))
+                        )}
+                      </div>
                     </div>
 
-                    {/* Banner informativo quando houver pagamentos retroativos e o filtro estiver no mês atual */}
-                    {paymentViewFilter === 'current' && otherMonthPaymentsCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setPaymentViewFilter('all')}
-                        className="w-full text-left p-2 bg-amber-500/10 hover:bg-amber-500/15 border border-amber-500/30 rounded-xl text-[10px] text-amber-300 flex items-center justify-between transition-colors cursor-pointer shadow-xs"
-                      >
-                        <span className="flex items-center gap-1.5 font-semibold">
-                          <History className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                          <span>Há {otherMonthPaymentsCount} pagamento(s) retroativo(s) de meses anteriores neste veículo.</span>
-                        </span>
-                        <span className="font-bold underline text-[9px] uppercase tracking-wide shrink-0">Ver Histórico</span>
-                      </button>
-                    )}
-
-                    <div className="space-y-1.5 pr-1">
-                      {displayedPayments.length === 0 ? (
-                        <p className="text-[10px] text-gray-500 italic text-center py-3">
-                          {paymentViewFilter === 'current'
-                            ? 'Nenhum pagamento registrado neste mês.'
-                            : 'Nenhum pagamento registrado no histórico deste veículo.'}
-                        </p>
-                      ) : (
-                        displayedPayments.map((p) => {
-                          const isPaid = isWeeklyPaymentPaid(p);
-                          const isPrevContract = isWeeklyPaymentPreviousContract(p);
-                          const isRetro = !isCurrentMonth(p.date);
-                          const dateObj = new Date(p.date + 'T12:00:00');
-                          const monthYearStr = dateObj.toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' });
-                          const isOverdue = !isPaid && !isPrevContract && p.date < todayLocalIso;
-                          const isDueToday = !isPaid && !isPrevContract && p.date === todayLocalIso;
-
-                          return (
-                            <div
-                              key={p.id}
-                              className={`flex justify-between items-center text-[11px] py-1.5 px-2 rounded-lg border transition-colors gap-2 ${
-                                isPrevContract
-                                  ? 'bg-teal-950/15 border-teal-500/20 hover:bg-teal-950/25'
-                                  : !isPaid
-                                  ? isOverdue
-                                    ? 'bg-rose-950/20 border-rose-500/20 hover:bg-rose-950/30'
-                                    : isDueToday
-                                    ? 'bg-amber-950/20 border-amber-500/25 hover:bg-amber-950/30'
-                                    : 'bg-white/[0.02] border-white/10 hover:bg-white/[0.04]'
-                                  : isRetro
-                                  ? 'bg-purple-950/15 hover:bg-purple-950/25 border-purple-500/10'
-                                  : 'bg-emerald-950/10 border-emerald-500/10 hover:bg-emerald-950/20'
-                              }`}
-                            >
-                              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                                <input
-                                  type="date"
-                                  value={p.date}
-                                  onChange={(e) => handleEditPaymentDate(p.id, e.target.value)}
-                                  className="bg-black/40 border border-white/10 rounded px-1.5 py-0.5 text-[10px] text-gray-200 font-mono focus:outline-hidden focus:border-blue-500 scheme-dark cursor-pointer"
-                                  title="Editar data do pagamento"
-                                />
-                                {isPrevContract ? (
-                                  <span className="text-[9px] bg-teal-500/15 text-teal-300 border border-teal-500/25 px-1.5 py-0.2 rounded font-bold">
-                                    ✓ Pago (Contrato Anterior)
-                                  </span>
-                                ) : isPaid ? (
-                                  <span className="text-[9px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 px-1.5 py-0.2 rounded font-bold">
-                                    ✓ Pago{p.paidDate && p.paidDate !== p.date ? ` em ${new Date(p.paidDate + 'T12:00:00').toLocaleDateString('pt-BR')}` : ''}
-                                  </span>
-                                ) : isOverdue ? (
-                                  <span className="text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1.5 py-0.2 rounded font-bold">
-                                    Atrasado
-                                  </span>
-                                ) : isDueToday ? (
-                                  <span className="text-[9px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1.5 py-0.2 rounded font-bold">
-                                    Vence Hoje
-                                  </span>
-                                ) : (
-                                  <span className="text-[9px] bg-sky-500/15 text-sky-300 border border-sky-500/25 px-1.5 py-0.2 rounded font-bold">
-                                    Previsto
-                                  </span>
-                                )}
-                                {isRetro && (
-                                  <span className="text-[9px] bg-purple-500/20 text-purple-300 border border-purple-500/30 px-1.5 py-0.2 rounded font-mono font-bold flex items-center gap-1">
-                                    <span>Retroativo ({monthYearStr})</span>
-                                  </span>
-                                )}
-                                {p.isProportional && p.proportionalDays && (
-                                  <span
-                                    className="text-[9px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-1.5 py-0.2 rounded font-bold"
-                                    title={
-                                      p.proportionalBaseDate
-                                        ? `Cobrança proporcional de ${p.proportionalDays} dia(s) (${new Date(p.proportionalBaseDate + 'T12:00:00').toLocaleDateString('pt-BR')} até ${new Date(p.date + 'T12:00:00').toLocaleDateString('pt-BR')})`
-                                        : `Cobrança proporcional de ${p.proportionalDays} dia(s)`
-                                    }
-                                  >
-                                    Proporcional ({p.proportionalDays}d)
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <InlineEdit
-                                  value={p.amount}
-                                  label="Pagamento Semanal"
-                                  onSave={(val) => handleEditPayment(p.id, val)}
-                                />
-                                {isPrevContract ? null : !isPaid ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPaymentConfirmModal({
-                                        type: 'weekly',
-                                        title: 'Confirmar Pagamento Semanal',
-                                        amount: p.amount,
-                                        paymentId: p.id,
-                                        initialDate: todayLocalIso,
-                                      });
-                                    }}
-                                    className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-400 text-amber-300 hover:text-slate-950 border border-amber-500/40 rounded text-[9px] font-bold flex items-center gap-1 transition-all cursor-pointer"
-                                    title="Escolher o dia em que foi pago no calendário e confirmar recebimento"
-                                  >
-                                    <Check className="w-2.5 h-2.5" />
-                                    <span>Confirmar</span>
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      try {
-                                        const { doc, fileName, whatsappText } = await generatePaymentReceiptPDF(vehicle, p);
-                                        doc.save(fileName);
-                                        let cleanPhone = (vehicle.driverPhone || '').replace(/\D/g, '');
-                                        if (cleanPhone && !cleanPhone.startsWith('55')) {
-                                          cleanPhone = '55' + cleanPhone;
-                                        }
-                                        const waUrl = cleanPhone
-                                          ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(whatsappText)}`
-                                          : `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
-                                        window.open(waUrl, '_blank');
-                                      } catch (err) {
-                                        console.error('Erro ao gerar recibo:', err);
-                                      }
-                                    }}
-                                    className="px-1.5 py-0.5 bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/25 rounded text-[9px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                                    title="Baixar Recibo em PDF e enviar confirmação no WhatsApp do motorista"
-                                  >
-                                    <FileText className="w-2.5 h-2.5" />
-                                    <span>Recibo</span>
-                                  </button>
-                                )}
-                                <button
-                                  onClick={() => {
-                                    if (onShowDeleteConfirm) {
-                                      onShowDeleteConfirm("Excluir Pagamento?", `Deseja realmente excluir este registro de pagamento de ${formatBRL(p.amount)}?`, () => handleDeletePayment(p.id));
-                                    } else if (window.confirm("Deseja realmente excluir este pagamento?")) {
-                                      handleDeletePayment(p.id);
-                                    }
-                                  }}
-                                  className="text-gray-500 hover:text-rose-400 transition-colors p-0.5 rounded cursor-pointer"
-                                  title="Excluir pagamento"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-
+                    {/* Totais do Mês Atual */}
                     {allPayments.length > 0 && (
                       <div className="flex flex-col gap-1 text-[10px] text-gray-400 pt-1.5 border-t border-white/5">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                          <span>
-                            {paymentViewFilter === 'all'
-                              ? `Total Pago no Histórico (${paidDisplayedPayments.length} pago(s)):`
-                              : `Total Recebido no Mês Atual (${paidDisplayedPayments.length} pago(s)):`}
-                          </span>
+                          <span>Total Recebido no Mês ({paidMonthPayments.length} pago(s)):</span>
                           <div className="flex items-center gap-2">
-                            {paymentViewFilter === 'current' && otherMonthPaymentsCount > 0 && (
+                            {archivedPayments.length > 0 && (
                               <span className="text-[9px] text-gray-500 font-mono">
-                                (Total Geral Pago: {formatBRL(totalAll)})
+                                (Total Geral Pago: {formatBRL(totalAllPaid)})
                               </span>
                             )}
                             <span className="font-mono text-emerald-400 font-bold text-xs">
-                              {formatBRL(totalDisplayed)}
+                              {formatBRL(totalMonthPaid)}
                             </span>
                           </div>
                         </div>
-                        {pendingDisplayedPayments.length > 0 && (
+                        {pendingMonthPayments.length > 0 && (
                           <div className="flex items-center justify-between text-[10px] text-amber-300/90">
-                            <span>Em aberto / Previsto ({pendingDisplayedPayments.length} parcela(s)):</span>
-                            <span className="font-mono font-bold">{formatBRL(totalPendingDisplayed)}</span>
+                            <span>Em aberto / Previsto no Mês ({pendingMonthPayments.length} parcela(s)):</span>
+                            <span className="font-mono font-bold">{formatBRL(totalMonthPending)}</span>
                           </div>
                         )}
                       </div>
                     )}
-                  </>
+
+                    {/* Meses Anteriores / Arquivados (colapsado por padrão, sem ocultar o mês atual) */}
+                    {archivedPayments.length > 0 && (
+                      <div className="pt-1 border-t border-white/5 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowArchivedPayments((prev) => !prev)}
+                          className="w-full text-left p-2 bg-amber-500/10 hover:bg-amber-500/15 border border-amber-500/25 rounded-xl text-[10px] text-amber-300 flex items-center justify-between gap-2 transition-colors cursor-pointer shadow-xs"
+                        >
+                          <span className="flex items-center gap-1.5 font-semibold flex-wrap">
+                            <Archive className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                            <span>Meses Anteriores Arquivados ({archivedPayments.length})</span>
+                            {archivedOverdueCount > 0 && (
+                              <span className="text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1.5 py-0.2 rounded font-bold">
+                                {archivedOverdueCount} em atraso
+                              </span>
+                            )}
+                          </span>
+                          <span className="font-bold underline text-[9px] uppercase tracking-wide shrink-0">
+                            {showArchivedPayments ? 'Ocultar' : 'Ver Arquivados'}
+                          </span>
+                        </button>
+
+                        {showArchivedPayments && (
+                          <div className="space-y-1.5 pr-1 pl-1 border-l-2 border-amber-500/20">
+                            {archivedPayments.map((p) => renderPaymentRow(p, true))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 );
               })()}
             </div>

@@ -289,6 +289,41 @@ export default function App() {
 
   const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth());
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
+  const selectedMonthRef = useRef(selectedMonth);
+  const selectedYearRef = useRef(selectedYear);
+  selectedMonthRef.current = selectedMonth;
+  selectedYearRef.current = selectedYear;
+  const lastRealMonthRef = useRef<{ month: number; year: number }>({
+    month: new Date().getMonth(),
+    year: new Date().getFullYear(),
+  });
+
+  useEffect(() => {
+    const checkMonthRollover = () => {
+      const d = new Date();
+      const realMonth = d.getMonth();
+      const realYear = d.getFullYear();
+      const prevReal = lastRealMonthRef.current;
+      if (realMonth !== prevReal.month || realYear !== prevReal.year) {
+        if (selectedMonthRef.current === prevReal.month && selectedYearRef.current === prevReal.year) {
+          setSelectedMonth(realMonth);
+          setSelectedYear(realYear);
+        }
+        lastRealMonthRef.current = { month: realMonth, year: realYear };
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkMonthRollover();
+    };
+    window.addEventListener('focus', checkMonthRollover);
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = window.setInterval(checkMonthRollover, 60000);
+    return () => {
+      window.removeEventListener('focus', checkMonthRollover);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(interval);
+    };
+  }, []);
   
   // Vistoria scheduled days and hours check (Wednesday 10h+, Thursday 11h+, Friday 10h+)
   const now = new Date();

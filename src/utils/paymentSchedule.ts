@@ -1,4 +1,5 @@
 import { Vehicle, WeeklyPayment, isWeeklyPaymentPaid, isWeeklyPaymentPreviousContract } from '../types';
+import { normalizeToIsoDate } from './driverHistory';
 
 export const WEEKDAY_OPTIONS: Array<{ value: number; label: string; short: string; dueDayText: string }> = [
   { value: 0, label: 'Domingo', short: 'Dom', dueDayText: 'todo domingo, com vencimento até às 23h59' },
@@ -68,13 +69,15 @@ export function getWeekdayDatesInMonth(
 ): string[] {
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const result: string[] = [];
+  const normStart = normalizeToIsoDate(startDate);
+  const normEnd = normalizeToIsoDate(endDate);
 
   for (let day = 1; day <= daysInMonth; day++) {
     const d = new Date(year, month, day, 12, 0, 0);
     if (d.getDay() === dayOfWeek) {
       const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      if (startDate && iso < startDate) continue;
-      if (endDate && iso > endDate) continue;
+      if (normStart && iso < normStart) continue;
+      if (normEnd && iso > normEnd) continue;
       result.push(iso);
     }
   }
