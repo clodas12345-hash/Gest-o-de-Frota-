@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Archive, CheckCircle2, X, ShieldCheck, Calculator, MessageCircle, FileText, AlertOctagon } from 'lucide-react';
 import { Vehicle, SinistroLog, ExpenseLog, MaintenanceLog, CaucaoSettlementData, getFineTotal, isWeeklyPaymentPaid } from '../types';
 import { doesFineBelongToDriver } from '../utils/driverHistory';
+import { getRentAmountFromPayment } from '../utils/paymentSchedule';
 import CurrencyInput from './CurrencyInput';
 
 export type { CaucaoSettlementData };
@@ -161,6 +162,9 @@ export function ConfirmFinalizeContractModal({
         used = Math.max(1, Math.floor((returnDt.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))) + 1;
         const weeklyRate = vehicle.valorSemanal || vehicle.valorRecebido || 0;
         const dailyRate = weeklyRate > 0 ? weeklyRate / 7 : 0;
+        const totalPaidRent = (vehicle.weeklyPayments || [])
+          .filter(isWeeklyPaymentPaid)
+          .reduce((sum, p) => sum + getRentAmountFromPayment(p, vehicle), 0);
 
         // Minimum contract duration = 30 days
         if (used < 30) {
@@ -169,14 +173,12 @@ export function ConfirmFinalizeContractModal({
           fineAmt = valorDiasFaltantes * (earlyFineRatePct / 100);
           const valor30Dias = 30 * dailyRate;
           const expectedTotal = valor30Dias + fineAmt;
-          const totalPaid = (vehicle.weeklyPayments || []).filter(isWeeklyPaymentPaid).reduce((sum, p) => sum + (p.amount || 0), 0);
-          calculatedPending = Math.max(0, expectedTotal - totalPaid);
+          calculatedPending = Math.max(0, Math.round((expectedTotal - totalPaidRent + Number.EPSILON) * 100) / 100);
         } else {
           faltantes = 0;
           fineAmt = 0;
           const expectedTotal = used * dailyRate;
-          const totalPaid = (vehicle.weeklyPayments || []).filter(isWeeklyPaymentPaid).reduce((sum, p) => sum + (p.amount || 0), 0);
-          calculatedPending = Math.max(0, expectedTotal - totalPaid);
+          calculatedPending = Math.max(0, Math.round((expectedTotal - totalPaidRent + Number.EPSILON) * 100) / 100);
         }
       }
 
@@ -192,10 +194,13 @@ export function ConfirmFinalizeContractModal({
   const weeklyRate = vehicle ? (vehicle.valorSemanal || vehicle.valorRecebido || 0) : 0;
   const dailyRate = weeklyRate > 0 ? weeklyRate / 7 : 0;
   const paidWeeklyList = vehicle ? (vehicle.weeklyPayments || []).filter(isWeeklyPaymentPaid) : [];
-  const totalPaid = paidWeeklyList.reduce((sum, p) => sum + (p.amount || 0), 0);
-  const paidWeeksCount = paidWeeklyList.filter(p => (p.amount || 0) > 0).length;
+  const totalPaid = Math.round((paidWeeklyList.reduce((sum, p) => sum + getRentAmountFromPayment(p, vehicle), 0) + Number.EPSILON) * 100) / 100;
+  const totalTollsAlreadyPaid = Math.round((paidWeeklyList.reduce((sum, p) => sum + (Number(p.tollAmount) || 0), 0) + Number.EPSILON) * 100) / 100;
+  const paidWeeksCount = paidWeeklyList.filter(p => getRentAmountFromPayment(p, vehicle) > 0).length;
   const expectedTotal = missingDays > 0 ? (30 * dailyRate + earlyFineAmount) : (daysUsed * dailyRate);
-  const calculatedPendingRent = Math.max(0, expectedTotal - totalPaid);
+  const rawRentDiff = Math.round((expectedTotal - totalPaid + Number.EPSILON) * 100) / 100;
+  const calculatedPendingRent = Math.max(0, rawRentDiff);
+  const surplusRentCredit = Math.max(0, Math.round((totalPaid - expectedTotal + Number.EPSILON) * 100) / 100);
 
   const totalDescontos =
     (descontoAluguelPendente || 0) +
@@ -205,7 +210,7 @@ export function ConfirmFinalizeContractModal({
     (descontoMultas || 0) +
     (descontoPedagios || 0);
 
-  const saldoFinal = (caucaoOriginal || 0) - totalDescontos;
+  const saldoFinal = Math.round(((caucaoOriginal || 0) + surplusRentCredit - totalDescontos + Number.EPSILON) * 100) / 100;
 
   const formatBRL = (val: number) =>
     `R$ ${Math.abs(val).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -229,7 +234,11 @@ export function ConfirmFinalizeContractModal({
       ? ` (${detectedDebits.pendingFines.length} multa(s): ${detectedDebits.pendingFines.map(f => `${f.descricao} ${formatBRL(getFineTotal(f))}`).join(', ')})`
       : '';
 
-    const text = `📋 *TERMO DE ENCERRAMENTO E PRÉVIA DO ACERTO DE CAUÇÃO*\n\n🚗 *Veículo:* ${vehicle.brand} ${vehicle.model} (${vehicle.plate})\n👤 *Locatário:* ${vehicle.driver || 'Não informado'}\n📅 *Período:* ${vehicle.startDate ? new Date(vehicle.startDate + 'T12:00:00').toLocaleDateString('pt-BR') : ''} até ${returnDtObj.toLocaleDateString('pt-BR')} (${daysUsed} dias rodados)\n📊 *Diária Proporcional:* ${formatBRL(dailyRate)}/dia (Semanal ${formatBRL(weeklyRate)})\n\n💵 *Total Devido do Período:* ${formatBRL(expectedTotal)}\n➖ *Total Já Pago:* ${formatBRL(totalPaid)} (${paidWeeksCount} semanais pagas)\n🟰 *Aluguéis em Aberto:* ${formatBRL(descontoAluguelPendente)}\n\n--- *ACERTO DA CAUÇÃO* ---\n💰 *Caução Depositada:* +${formatBRL(caucaoOriginal)}\n➖ *Aluguéis em Aberto:* -${formatBRL(descontoAluguelPendente)}\n➖ *Avarias / Oficina:* -${formatBRL(descontoAvarias)}\n➖ *Lavagem / Higienização:* -${formatBRL(descontoLavagem)}\n➖ *Diferença Combustível:* -${formatBRL(descontoCombustivel)}\n➖ *Multas (Trânsito/Adm):* -${formatBRL(descontoMultas)}${finesSummary}\n➖ *Pedágios / Tag:* -${formatBRL(descontoPedagios)}\n${observacoesAcerto ? `📝 *Obs:* ${observacoesAcerto}\n` : ''}\n${statusLine}`;
+    const rentResultLine = surplusRentCredit > 0
+      ? `➕ *Crédito / Sobra de Aluguel Pago a Maior:* +${formatBRL(surplusRentCredit)}`
+      : `🟰 *Aluguéis em Aberto:* ${formatBRL(descontoAluguelPendente)}`;
+
+    const text = `📋 *TERMO DE ENCERRAMENTO E PRÉVIA DO ACERTO DE CAUÇÃO*\n\n🚗 *Veículo:* ${vehicle.brand} ${vehicle.model} (${vehicle.plate})\n👤 *Locatário:* ${vehicle.driver || 'Não informado'}\n📅 *Período:* ${vehicle.startDate ? new Date(vehicle.startDate + 'T12:00:00').toLocaleDateString('pt-BR') : ''} até ${returnDtObj.toLocaleDateString('pt-BR')} (${daysUsed} dias rodados)\n📊 *Diária Proporcional:* ${formatBRL(dailyRate)}/dia (Semanal ${formatBRL(weeklyRate)})\n\n💵 *Total Devido do Período:* ${formatBRL(expectedTotal)}\n➖ *Total Aluguel Já Pago:* ${formatBRL(totalPaid)} (${paidWeeksCount} pagamento(s))${totalTollsAlreadyPaid > 0 ? `\n   _(Exclui ${formatBRL(totalTollsAlreadyPaid)} de pedágio/tag já pago nas parcelas)_` : ''}\n${rentResultLine}\n\n--- *ACERTO DA CAUÇÃO* ---\n💰 *Caução Depositada:* +${formatBRL(caucaoOriginal)}\n${surplusRentCredit > 0 ? `➕ *Crédito de Aluguel a Maior:* +${formatBRL(surplusRentCredit)}\n` : ''}➖ *Aluguéis em Aberto:* -${formatBRL(descontoAluguelPendente)}\n➖ *Avarias / Oficina:* -${formatBRL(descontoAvarias)}\n➖ *Lavagem / Higienização:* -${formatBRL(descontoLavagem)}\n➖ *Diferença Combustível:* -${formatBRL(descontoCombustivel)}\n➖ *Multas (Trânsito/Adm):* -${formatBRL(descontoMultas)}${finesSummary}\n➖ *Pedágios / Tag:* -${formatBRL(descontoPedagios)}\n${observacoesAcerto ? `📝 *Obs:* ${observacoesAcerto}\n` : ''}\n${statusLine}`;
 
     const url = cleanPhone
       ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`
@@ -335,18 +344,22 @@ export function ConfirmFinalizeContractModal({
                   </div>
 
                   <div className="bg-black/50 p-2 rounded-lg border border-white/5 space-y-0.5">
-                    <span className="text-gray-400 block text-[9px]">Total Já Pago</span>
+                    <span className="text-gray-400 block text-[9px]">Total Aluguel Pago</span>
                     <strong className="text-emerald-400 block font-mono text-xs">{formatBRL(totalPaid)}</strong>
                     <span className="text-gray-400 block text-[8px]">
-                      {paidWeeksCount} semanal(is) paga(s)
+                      {paidWeeksCount} pag.{totalTollsAlreadyPaid > 0 ? ` (sem ${formatBRL(totalTollsAlreadyPaid)} tag)` : ''}
                     </span>
                   </div>
 
                   <div className="bg-black/50 p-2 rounded-lg border border-white/5 space-y-0.5">
-                    <span className="text-gray-400 block text-[9px]">Aluguel em Aberto</span>
-                    <strong className="text-rose-300 block font-mono text-xs">{formatBRL(calculatedPendingRent)}</strong>
+                    <span className="text-gray-400 block text-[9px]">
+                      {surplusRentCredit > 0 ? 'Sobra / Crédito' : 'Aluguel em Aberto'}
+                    </span>
+                    <strong className={`${surplusRentCredit > 0 ? 'text-emerald-400' : 'text-rose-300'} block font-mono text-xs`}>
+                      {surplusRentCredit > 0 ? `+${formatBRL(surplusRentCredit)}` : formatBRL(calculatedPendingRent)}
+                    </strong>
                     <span className="text-gray-400 block text-[8px]">
-                      {calculatedPendingRent > 0 ? 'Cobrado no acerto' : '100% quitado'}
+                      {surplusRentCredit > 0 ? 'Somado ao saldo' : calculatedPendingRent > 0 ? 'Cobrado no acerto' : '100% quitado'}
                     </span>
                   </div>
                 </div>
@@ -674,7 +687,7 @@ export function ConfirmFinalizeContractModal({
                   {formatBRL(saldoFinal)}
                 </span>
                 <p className="text-[10px] opacity-80 font-mono">
-                  Caução (+{formatBRL(caucaoOriginal)}) - Total Descontos (-{formatBRL(totalDescontos)})
+                  Caução (+{formatBRL(caucaoOriginal)}){surplusRentCredit > 0 ? ` + Crédito Aluguel (+${formatBRL(surplusRentCredit)})` : ''} - Total Descontos (-{formatBRL(totalDescontos)})
                 </p>
               </div>
 

@@ -1,4 +1,5 @@
 import { DriverRentalPeriod, FinalizedContract, Fine, Vehicle, WeeklyPayment, isWeeklyPaymentPaid } from '../types';
+import { getPaymentMonthShare } from './paymentSchedule';
 
 export const DRIVER_SCOPED_FIELDS: ReadonlyArray<keyof Vehicle> = [
   'driver',
@@ -625,23 +626,23 @@ export function getVehicleMonthlyPaymentsAllDrivers(
   const seenIds = new Set<string>();
   const collected: WeeklyPayment[] = [];
 
-  const pushUnique = (list?: WeeklyPayment[]) => {
+  const pushUnique = (list?: WeeklyPayment[], refVeh?: Partial<Pick<Vehicle, 'valorSemanal' | 'valorRecebido'>>) => {
     for (const wp of list || []) {
       const key = wp.id || `${wp.date}_${wp.amount}`;
       if (seenIds.has(key)) continue;
       seenIds.add(key);
-      if (isDateInMonth(wp.date, month, year)) {
+      if (getPaymentMonthShare(wp, month, year, refVeh || vehicle).touchesMonth || isDateInMonth(wp.date, month, year)) {
         collected.push(wp);
       }
     }
   };
 
-  pushUnique(vehicle.weeklyPayments);
+  pushUnique(vehicle.weeklyPayments, vehicle);
   for (const h of vehicle.driverHistory || []) {
-    pushUnique(h.weeklyPayments);
+    pushUnique(h.weeklyPayments, h);
   }
   for (const fc of collectUncoveredFinalizedContracts(vehicle, finalizedContracts)) {
-    pushUnique(fc.vehicleSnapshot?.weeklyPayments);
+    pushUnique(fc.vehicleSnapshot?.weeklyPayments, fc.vehicleSnapshot);
   }
 
   return collected;
@@ -668,8 +669,11 @@ export function getVehicleArchivedRevenueForMonth(
         const key = wp.id || `${wp.date}_${wp.amount}`;
         if (seenIds.has(key)) continue;
         seenIds.add(key);
-        if (isWeeklyPaymentPaid(wp) && isDateInMonth(wp.date, month, year)) {
-          total += wp.amount || 0;
+        if (isWeeklyPaymentPaid(wp)) {
+          const share = getPaymentMonthShare(wp, month, year, h);
+          if (share.touchesMonth) {
+            total += share.totalInMonth;
+          }
         }
       }
     } else if ((h.valorRecebido || 0) > 0) {
@@ -687,8 +691,11 @@ export function getVehicleArchivedRevenueForMonth(
         const key = wp.id || `${wp.date}_${wp.amount}`;
         if (seenIds.has(key)) continue;
         seenIds.add(key);
-        if (isWeeklyPaymentPaid(wp) && isDateInMonth(wp.date, month, year)) {
-          total += wp.amount || 0;
+        if (isWeeklyPaymentPaid(wp)) {
+          const share = getPaymentMonthShare(wp, month, year, fc.vehicleSnapshot || vehicle);
+          if (share.touchesMonth) {
+            total += share.totalInMonth;
+          }
         }
       }
     } else {
@@ -700,7 +707,7 @@ export function getVehicleArchivedRevenueForMonth(
     }
   }
 
-  return total;
+  return Math.round((total + Number.EPSILON) * 100) / 100;
 }
 
 export function getVehicleRevenueForMonth(
@@ -717,7 +724,7 @@ export function getVehicleRevenueForMonth(
   const monthPayments = getVehicleMonthlyPaymentsAllDrivers(vehicle, month, year, finalizedContracts);
   const paidWeeklyTotal = monthPayments
     .filter((wp) => isWeeklyPaymentPaid(wp))
-    .reduce((sum, wp) => sum + (wp.amount || 0), 0);
+    .reduce((sum, wp) => sum + getPaymentMonthShare(wp, month, year, vehicle).totalInMonth, 0);
 
   let fallbackRevenue = 0;
 
@@ -751,7 +758,7 @@ export function getVehicleRevenueForMonth(
     }
   }
 
-  return paidWeeklyTotal + fallbackRevenue;
+  return Math.round((paidWeeklyTotal + fallbackRevenue + Number.EPSILON) * 100) / 100;
 }
 
 export function getVehicleTotalLifetimeRevenue(

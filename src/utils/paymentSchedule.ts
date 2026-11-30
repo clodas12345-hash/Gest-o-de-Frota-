@@ -133,6 +133,13 @@ function roundCurrency(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+function addDaysIso(dateIso: string, deltaDays: number): string {
+  const d = new Date(dateIso + 'T12:00:00');
+  if (isNaN(d.getTime())) return dateIso;
+  d.setDate(d.getDate() + deltaDays);
+  return toIsoDate(d);
+}
+
 function getIsoWeekKey(dateStr: string): string {
   if (!dateStr) return '';
   const d = new Date(dateStr + 'T12:00:00');
@@ -143,6 +150,384 @@ function getIsoWeekKey(dateStr: string): string {
   const yearStart = new Date(year, 0, 1, 12, 0, 0);
   const weekNo = Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
   return `${year}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function getRentAmountFromPayment(
+  payment: Pick<WeeklyPayment, 'amount' | 'weeklyBaseAmount' | 'tollAmount'>,
+  fallbackVehicle?: Partial<Pick<Vehicle, 'valorSemanal' | 'valorRecebido'>>
+): number {
+  if (typeof payment.weeklyBaseAmount === 'number' && !isNaN(payment.weeklyBaseAmount)) {
+    return Math.max(0, roundCurrency(payment.weeklyBaseAmount));
+  }
+  const total = Number(payment.amount) || 0;
+  const toll = Math.max(0, Number(payment.tollAmount) || 0);
+  if (total > 0 || toll > 0) {
+    return Math.max(0, roundCurrency(total - toll));
+  }
+  return Math.max(0, roundCurrency(Number(fallbackVehicle?.valorSemanal) || Number(fallbackVehicle?.valorRecebido) || 0));
+}
+
+export interface PaymentPeriodInfo {
+  startIso: string;
+  endIso: string;
+  days: number;
+  rentAmount: number;
+  tollAmount: number;
+  dailyRate: number;
+}
+
+export function getPaymentPeriodInfo(
+  payment: WeeklyPayment,
+  vehicle?: Partial<Pick<Vehicle, 'valorSemanal' | 'valorRecebido'>>
+): PaymentPeriodInfo {
+  const endIso =
+    normalizeToIsoDate(payment.isManualDate ? payment.date : (payment.scheduledDate || payment.date)) ||
+    normalizeToIsoDate(payment.date) ||
+    getLocalTodayIso();
+
+  let days = 7;
+  if (payment.isProportional && typeof payment.proportionalDays === 'number' && payment.proportionalDays > 0) {
+    days = Math.max(1, Math.round(payment.proportionalDays));
+  } else if (payment.isProportional && payment.proportionalBaseDate) {
+    const baseIso = normalizeToIsoDate(payment.proportionalBaseDate);
+    if (baseIso && baseIso < endIso) {
+      days = Math.max(1, diffDaysIso(baseIso, endIso));
+    }
+  }
+
+  const startIso = addDaysIso(endIso, -(days - 1));
+  const rentAmount = getRentAmountFromPayment(payment, vehicle);
+  const tollAmount = Math.max(0, roundCurrency(Number(payment.tollAmount) || 0));
+  const dailyRate = days > 0 ? rentAmount / days : 0;
+
+  return {
+    startIso,
+    endIso,
+    days,
+    rentAmount,
+    tollAmount,
+    dailyRate,
+  };
+}
+
+export interface PaymentMonthShare {
+  monthKey: string;
+  daysInMonth: number;
+  totalDays: number;
+  overlapStartIso: string;
+  overlapEndIso: string;
+  proportionalRent: number;
+  tollInMonth: number;
+  totalInMonth: number;
+  touchesMonth: boolean;
+  isCrossMonth: boolean;
+  isPaymentDatedInMonth: boolean;
+}
+
+export function getPaymentMonthShare(
+  payment: WeeklyPayment,
+  month: number,
+  year: number,
+  vehicle?: Partial<Pick<Vehicle, 'valorSemanal' | 'valorRecebido'>>
+): PaymentMonthShare {
+  const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const daysInCalMonth = new Date(year, month + 1, 0).getDate();
+  const monthStartIso = `${monthKey}-01`;
+  const monthEndIso = `${monthKey}-${String(daysInCalMonth).padStart(2, '0')}`;
+
+  const period = getPaymentPeriodInfo(payment, vehicle);
+  const overlapStartIso = period.startIso > monthStartIso ? period.startIso : monthStartIso;
+  const overlapEndIso = period.endIso < monthEndIso ? period.endIso : monthEndIso;
+  const daysInMonth =
+    overlapStartIso <= overlapEndIso ? diffDaysIso(overlapStartIso, overlapEndIso) + 1 : 0;
+
+  const proportionalRent =
+    daysInMonth <= 0
+      ? 0
+      : daysInMonth === period.days
+      ? period.rentAmount
+      : roundCurrency(period.rentAmount * (daysInMonth / period.days));
+
+  const paymentIso = normalizeToIsoDate(payment.date);
+  const isPaymentDatedInMonth = Boolean(paymentIso && paymentIso.startsWith(monthKey));
+  const tollInMonth = isPaymentDatedInMonth ? period.tollAmount : 0;
+  const totalInMonth = roundCurrency(proportionalRent + tollInMonth);
+
+  return {
+    monthKey,
+    daysInMonth,
+    totalDays: period.days,
+    overlapStartIso: daysInMonth > 0 ? overlapStartIso : '',
+    overlapEndIso: daysInMonth > 0 ? overlapEndIso : '',
+    proportionalRent,
+    tollInMonth,
+    totalInMonth,
+    touchesMonth: daysInMonth > 0 || tollInMonth > 0,
+    isCrossMonth: daysInMonth > 0 && daysInMonth < period.days,
+    isPaymentDatedInMonth,
+  };
+}
+
+export interface MonthProportionalAccrual {
+  monthKey: string;
+  paidProportionalRent: number;
+  paidTollInMonth: number;
+  paidTotalCompetencia: number;
+  paidDaysInMonth: number;
+  cashPaidInMonth: number;
+  pendingProportionalRent: number;
+  pendingTollInMonth: number;
+  pendingTotalCompetencia: number;
+  pendingDaysInMonth: number;
+  crossMonthContributions: Array<{
+    payment: WeeklyPayment;
+    share: PaymentMonthShare;
+    isPaid: boolean;
+  }>;
+}
+
+export function calculateMonthProportionalAccrual(
+  vehicle: Vehicle,
+  month: number,
+  year: number
+): MonthProportionalAccrual {
+  const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const payments = vehicle.weeklyPayments || [];
+
+  let paidProportionalRent = 0;
+  let paidTollInMonth = 0;
+  let paidDaysInMonth = 0;
+  let cashPaidInMonth = 0;
+
+  let pendingProportionalRent = 0;
+  let pendingTollInMonth = 0;
+  let pendingDaysInMonth = 0;
+
+  const crossMonthContributions: MonthProportionalAccrual['crossMonthContributions'] = [];
+
+  for (const p of payments) {
+    const share = getPaymentMonthShare(p, month, year, vehicle);
+    const isPaid = isWeeklyPaymentPaid(p);
+    const isPrev = isWeeklyPaymentPreviousContract(p);
+
+    if (isPaid && share.isPaymentDatedInMonth) {
+      cashPaidInMonth += Number(p.amount) || 0;
+    }
+
+    if (!share.touchesMonth) continue;
+
+    if (isPaid) {
+      paidProportionalRent += share.proportionalRent;
+      paidTollInMonth += share.tollInMonth;
+      paidDaysInMonth += share.daysInMonth;
+    } else if (!isPrev) {
+      pendingProportionalRent += share.proportionalRent;
+      pendingTollInMonth += share.tollInMonth;
+      pendingDaysInMonth += share.daysInMonth;
+    }
+
+    if (!share.isPaymentDatedInMonth && share.daysInMonth > 0 && !isPrev) {
+      crossMonthContributions.push({ payment: p, share, isPaid });
+    }
+  }
+
+  return {
+    monthKey,
+    paidProportionalRent: roundCurrency(paidProportionalRent),
+    paidTollInMonth: roundCurrency(paidTollInMonth),
+    paidTotalCompetencia: roundCurrency(paidProportionalRent + paidTollInMonth),
+    paidDaysInMonth,
+    cashPaidInMonth: roundCurrency(cashPaidInMonth),
+    pendingProportionalRent: roundCurrency(pendingProportionalRent),
+    pendingTollInMonth: roundCurrency(pendingTollInMonth),
+    pendingTotalCompetencia: roundCurrency(pendingProportionalRent + pendingTollInMonth),
+    pendingDaysInMonth,
+    crossMonthContributions,
+  };
+}
+
+export interface VehicleDailyBalance {
+  hasStartDate: boolean;
+  startDateIso: string;
+  referenceDateIso: string;
+  weeklyRate: number;
+  dailyRate: number;
+  daysElapsed: number;
+  expectedRentToDate: number;
+  totalRentPaid: number;
+  totalTollPaid: number;
+  paidDaysEquivalent: number;
+  balance: number; // > 0 credit/surplus, < 0 debt
+  balanceDaysEquivalent: number;
+  status: 'credit' | 'debt' | 'even';
+}
+
+export function calculateVehicleDailyBalance(
+  vehicle: Pick<Vehicle, 'startDate' | 'valorSemanal' | 'valorRecebido' | 'weeklyPayments'>,
+  referenceDateIso?: string
+): VehicleDailyBalance {
+  const refIso = normalizeToIsoDate(referenceDateIso) || getLocalTodayIso();
+  const startIso = normalizeToIsoDate(vehicle.startDate);
+  const weeklyRate = Math.max(0, Number(vehicle.valorSemanal) || Number(vehicle.valorRecebido) || 0);
+  const dailyRate = weeklyRate > 0 ? weeklyRate / 7 : 0;
+
+  let daysElapsed = 0;
+  if (startIso) {
+    if (refIso >= startIso) {
+      daysElapsed = Math.max(1, diffDaysIso(startIso, refIso) + 1);
+    }
+  } else {
+    const dueOrPaid = (vehicle.weeklyPayments || []).filter(
+      (p) => !isWeeklyPaymentPreviousContract(p) && (isWeeklyPaymentPaid(p) || (p.date && p.date <= refIso))
+    );
+    daysElapsed = dueOrPaid.reduce((sum, p) => sum + getPaymentPeriodInfo(p, vehicle).days, 0);
+  }
+
+  const paidPayments = (vehicle.weeklyPayments || []).filter(isWeeklyPaymentPaid);
+  const totalRentPaid = roundCurrency(
+    paidPayments.reduce((sum, p) => sum + getRentAmountFromPayment(p, vehicle), 0)
+  );
+  const totalTollPaid = roundCurrency(
+    paidPayments.reduce((sum, p) => sum + Math.max(0, Number(p.tollAmount) || 0), 0)
+  );
+  const expectedRentToDate = roundCurrency(daysElapsed * dailyRate);
+  const paidDaysEquivalent = dailyRate > 0 ? Number((totalRentPaid / dailyRate).toFixed(2)) : 0;
+  const balance = roundCurrency(totalRentPaid - expectedRentToDate);
+  const balanceDaysEquivalent = dailyRate > 0 ? Number((Math.abs(balance) / dailyRate).toFixed(1)) : 0;
+
+  const status: 'credit' | 'debt' | 'even' =
+    balance > 0.01 ? 'credit' : balance < -0.01 ? 'debt' : 'even';
+
+  return {
+    hasStartDate: Boolean(startIso),
+    startDateIso: startIso,
+    referenceDateIso: refIso,
+    weeklyRate,
+    dailyRate,
+    daysElapsed,
+    expectedRentToDate,
+    totalRentPaid,
+    totalTollPaid,
+    paidDaysEquivalent,
+    balance,
+    balanceDaysEquivalent,
+    status,
+  };
+}
+
+export function recalculatePaymentsAfterDateEdit(
+  vehicle: Vehicle,
+  paymentId: string,
+  newDate: string
+): Vehicle {
+  if (!newDate || !/^\d{4}-\d{2}-\d{2}$/.test(newDate)) return vehicle;
+  const existingList = vehicle.weeklyPayments || [];
+  const weeklyRate = Math.max(0, Number(vehicle.valorSemanal) || Number(vehicle.valorRecebido) || 0);
+
+  let updatedList: WeeklyPayment[] = existingList.map((p) =>
+    p.id === paymentId
+      ? {
+          ...p,
+          scheduledDate: newDate,
+          date: newDate,
+          paidDate: p.isPaid ? newDate : p.paidDate,
+          isManualDate: true,
+        }
+      : p
+  );
+
+  if (weeklyRate <= 0) {
+    return {
+      ...vehicle,
+      weeklyPayments: updatedList,
+    };
+  }
+
+  const sorted = updatedList
+    .slice()
+    .sort((a, b) => (a.scheduledDate || a.date || '').localeCompare(b.scheduledDate || b.date || ''));
+
+  const editedIdx = sorted.findIndex((p) => p.id === paymentId);
+  if (editedIdx === -1) {
+    return { ...vehicle, weeklyPayments: updatedList };
+  }
+
+  const normStart = normalizeToIsoDate(vehicle.startDate);
+  const editedPayment = sorted[editedIdx];
+
+  const applyDaysToPayment = (target: WeeklyPayment, daysDiff: number, baseAnchorIso: string): WeeklyPayment => {
+    const existingToll = Math.max(0, Number(target.tollAmount) || 0);
+    if (daysDiff === 7) {
+      const nextTotal = roundCurrency(weeklyRate + existingToll);
+      const nextP: WeeklyPayment = {
+        ...target,
+        amount: nextTotal,
+        ...(existingToll > 0 ? { weeklyBaseAmount: weeklyRate } : { weeklyBaseAmount: undefined }),
+        isProportional: undefined,
+        proportionalDays: undefined,
+        proportionalBaseDate: undefined,
+      };
+      return nextP;
+    }
+    const propRent = roundCurrency((weeklyRate / 7) * daysDiff);
+    const nextTotal = roundCurrency(propRent + existingToll);
+    return {
+      ...target,
+      amount: nextTotal,
+      ...(existingToll > 0 ? { weeklyBaseAmount: propRent } : { weeklyBaseAmount: undefined }),
+      isProportional: true,
+      proportionalDays: daysDiff,
+      proportionalBaseDate: baseAnchorIso,
+    };
+  };
+
+  // 1. Recalculate the edited payment proportionally if it is unpaid and not manually priced
+  if (
+    !isWeeklyPaymentPaid(editedPayment) &&
+    !isWeeklyPaymentPreviousContract(editedPayment) &&
+    !editedPayment.isManualAmount
+  ) {
+    const prevPayment = editedIdx > 0 ? sorted[editedIdx - 1] : undefined;
+    if (prevPayment) {
+      const prevAnchor = normalizeToIsoDate(prevPayment.scheduledDate || prevPayment.date);
+      const daysDiff = prevAnchor ? diffDaysIso(prevAnchor, newDate) : 0;
+      if (daysDiff > 0 && daysDiff <= 31) {
+        sorted[editedIdx] = applyDaysToPayment(editedPayment, daysDiff, prevAnchor);
+      }
+    } else if (normStart && newDate > normStart) {
+      const rawDiff = diffDaysIso(normStart, newDate);
+      const daysFromStart = rawDiff < 6 ? rawDiff + 1 : rawDiff === 6 ? 7 : rawDiff;
+      if (daysFromStart > 0 && daysFromStart <= 31) {
+        sorted[editedIdx] = applyDaysToPayment(editedPayment, daysFromStart, normStart);
+      }
+    }
+  }
+
+  // 2. Recalculate the immediate next unpaid auto/proportional payment so there is no gap or overlap
+  if (editedIdx + 1 < sorted.length) {
+    const nextPayment = sorted[editedIdx + 1];
+    const isNextAutoOrProp = Boolean(nextPayment.id?.startsWith('wp-auto-') || nextPayment.isProportional);
+    if (
+      !isWeeklyPaymentPaid(nextPayment) &&
+      !isWeeklyPaymentPreviousContract(nextPayment) &&
+      !nextPayment.isManualAmount &&
+      isNextAutoOrProp
+    ) {
+      const nextEndIso = normalizeToIsoDate(nextPayment.scheduledDate || nextPayment.date);
+      const gapDays = nextEndIso ? diffDaysIso(newDate, nextEndIso) : 0;
+      if (gapDays > 0 && gapDays <= 31) {
+        sorted[editedIdx + 1] = applyDaysToPayment(nextPayment, gapDays, newDate);
+      }
+    }
+  }
+
+  const byId = new Map(sorted.map((p) => [p.id, p]));
+  updatedList = updatedList.map((p) => byId.get(p.id) || p);
+
+  return {
+    ...vehicle,
+    weeklyPayments: updatedList,
+  };
 }
 
 export interface ProportionalOverride {
@@ -329,8 +714,20 @@ export function generateMonthlyPaymentsForVehicle(
     if (p.scheduledDate) existingDateSet.add(p.scheduledDate);
   }
   const newPayments: WeeklyPayment[] = [];
+  const normStartIso = normalizeToIsoDate(vehicle.startDate);
+  const hasAnyPaymentBefore = (dateIso: string): boolean =>
+    syncedExisting.some((p) => {
+      const pIso = normalizeToIsoDate(p.scheduledDate || p.date);
+      return Boolean(pIso && pIso < dateIso);
+    }) || newPayments.some((p) => p.date < dateIso);
+
   for (const dateIso of targetDates) {
     if (minCreateDateIso && dateIso < minCreateDateIso) {
+      continue;
+    }
+
+    // Do not auto-create an unpaid installment on the exact startDate of the contract
+    if (normStartIso && dateIso === normStartIso && !existingDateSet.has(dateIso) && !(propOverride && propOverride.dateIso === dateIso)) {
       continue;
     }
 
@@ -351,11 +748,30 @@ export function generateMonthlyPaymentsForVehicle(
 
     if (!existingDateSet.has(dateIso) && !isDateCoveredByPaid(dateIso)) {
       const isRetroactiveBeforePaid = Boolean(latestPaidAnchor && dateIso < latestPaidAnchor);
+      let firstWeekProp: { isProportional: true; proportionalDays: number; proportionalBaseDate: string; amount: number } | null = null;
+      if (!isRetroactiveBeforePaid && normStartIso && dateIso > normStartIso && !hasAnyPaymentBefore(dateIso)) {
+        const rawDiff = diffDaysIso(normStartIso, dateIso);
+        if (rawDiff > 0 && rawDiff < 6) {
+          const propDays = rawDiff + 1;
+          firstWeekProp = {
+            isProportional: true,
+            proportionalDays: propDays,
+            proportionalBaseDate: normStartIso,
+            amount: roundCurrency((amount / 7) * propDays),
+          };
+        }
+      }
+
       newPayments.push({
         id: `wp-auto-${monthKey}-${dateIso}-${Math.random().toString(36).slice(2, 6)}`,
         date: dateIso,
-        amount,
+        amount: firstWeekProp ? firstWeekProp.amount : amount,
         isPaid: false,
+        ...(firstWeekProp ? {
+          isProportional: true,
+          proportionalDays: firstWeekProp.proportionalDays,
+          proportionalBaseDate: firstWeekProp.proportionalBaseDate,
+        } : {}),
         ...(isRetroactiveBeforePaid ? { paidInPreviousContract: true } : {}),
       });
     }
@@ -493,6 +909,7 @@ export function syncVehiclePaymentsOnCadastroChange(
         .sort((a, b) => b.localeCompare(a))[0] || '';
 
     let anchorDate = '';
+    let anchoredOnStartDate = false;
     if (latestPaidDate && latestPastPendingDate) {
       anchorDate = latestPaidDate >= latestPastPendingDate ? latestPaidDate : latestPastPendingDate;
     } else if (latestPaidDate || latestPastPendingDate) {
@@ -503,6 +920,7 @@ export function syncVehiclePaymentsOnCadastroChange(
       diffDaysIso(currentVeh.startDate, todayIso) <= 14
     ) {
       anchorDate = currentVeh.startDate;
+      anchoredOnStartDate = true;
     } else {
       anchorDate = getMostRecentWeekdayBefore(todayIso, prevDayOfWeek);
     }
@@ -515,7 +933,10 @@ export function syncVehiclePaymentsOnCadastroChange(
         monthKeysToSync.add(firstNewDate.slice(0, 7));
       }
 
-      const daysDiff = diffDaysIso(anchorDate, firstNewDate);
+      const rawDiff = diffDaysIso(anchorDate, firstNewDate);
+      const daysDiff = anchoredOnStartDate
+        ? (rawDiff < 6 ? rawDiff + 1 : rawDiff === 6 ? 7 : rawDiff)
+        : rawDiff;
       if (daysDiff > 0 && daysDiff !== 7) {
         const propAmt = roundCurrency((amount / 7) * daysDiff);
         proportionalOverride = {
@@ -591,4 +1012,5 @@ export function syncVehiclePaymentsOnCadastroChange(
 
   return currentVeh;
 }
+
 

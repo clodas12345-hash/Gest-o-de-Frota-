@@ -95,6 +95,12 @@ import {
   getDueDayTextFromWeekday,
   resolveVehiclePaymentDayOfWeek,
   syncVehiclePaymentsOnCadastroChange,
+  getRentAmountFromPayment,
+  getPaymentPeriodInfo,
+  getPaymentMonthShare,
+  calculateMonthProportionalAccrual,
+  calculateVehicleDailyBalance,
+  recalculatePaymentsAfterDateEdit,
 } from '../utils/paymentSchedule';
 
 interface InlineEditProps {
@@ -1856,22 +1862,7 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
 
   const handleEditPaymentDate = (paymentId: string, newDate: string) => {
     if (!newDate || !/^\d{4}-\d{2}-\d{2}$/.test(newDate)) return;
-    const currentPayments = vehicle.weeklyPayments || [];
-    const updatedPayments = currentPayments.map((p) =>
-      p.id === paymentId
-        ? {
-            ...p,
-            scheduledDate: p.scheduledDate || p.date,
-            date: newDate,
-            paidDate: p.isPaid ? newDate : p.paidDate,
-            isManualDate: true,
-          }
-        : p
-    );
-    const updatedVehicle: Vehicle = {
-      ...vehicle,
-      weeklyPayments: updatedPayments,
-    };
+    const updatedVehicle = recalculatePaymentsAfterDateEdit(vehicle, paymentId, newDate);
     const nextTarget = getNextTargetPendingPayment(updatedVehicle);
     if (nextTarget) {
       setPaymentWhatsAppAmount(getWeeklyBaseFromPayment(nextTarget, updatedVehicle));
@@ -5525,7 +5516,9 @@ _Enviado via sistema de gestão de frota._`;
                 );
                 const totalMonthPaid = paidMonthPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
                 const totalMonthPending = pendingMonthPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
-                const totalAllPaid = allPayments.filter((p) => isWeeklyPaymentPaid(p)).reduce((acc, p) => acc + (p.amount || 0), 0);
+                const totalAllPaid = allPayments.filter((p) => isWeeklyPaymentPaid(p)).reduce((acc, p) => acc + getRentAmountFromPayment(p, vehicle), 0);
+                const monthAccrual = calculateMonthProportionalAccrual(vehicle, currentMonth, currentYear);
+                const dailyBalance = calculateVehicleDailyBalance(vehicle, todayLocalIso);
                 const selectedMonthLabel = new Date(currentYear, currentMonth, 1, 12, 0, 0).toLocaleDateString('pt-BR', {
                   month: 'long',
                   year: 'numeric',
@@ -5538,11 +5531,7 @@ _Enviado via sistema de gestão de frota._`;
                     .slice()
                     .sort((a, b) => a.date.localeCompare(b.date));
                   if (activeAsc.length === 0) return;
-                  const existingToll = activeAsc.find((wp) => (Number(wp.tollAmount) || 0) > 0);
-                  const target =
-                    existingToll ||
-                    activeAsc.find((wp) => !isWeeklyPaymentPaid(wp)) ||
-                    activeAsc[0];
+                  const target = activeAsc[0];
                   if (target?.id) {
                     firstWeeklyTollIds.add(target.id);
                   }
@@ -5631,6 +5620,29 @@ _Enviado via sistema de gestão de frota._`;
                       {/* Linha 2: Detalhes à esquerda | Ações sem sobreposição à direita */}
                       <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/5 flex-wrap">
                         <div className="flex items-center gap-2 flex-wrap text-[10px] text-gray-400 min-w-0">
+                          {(() => {
+                            const periodInfo = getPaymentPeriodInfo(p, vehicle);
+                            const share = getPaymentMonthShare(p, currentMonth, currentYear, vehicle);
+                            const shortBr = (iso: string) => {
+                              const pts = iso.split('-');
+                              return pts.length === 3 ? `${pts[2]}/${pts[1]}` : iso;
+                            };
+                            return (
+                              <>
+                                <span className="text-gray-400 font-mono whitespace-nowrap" title="Período de diárias coberto por esta parcela">
+                                  {shortBr(periodInfo.startIso)}–{shortBr(periodInfo.endIso)} ({periodInfo.days}d)
+                                </span>
+                                {sectionType === 'current' && share.isCrossMonth && (
+                                  <span
+                                    className="text-cyan-300 font-mono font-semibold whitespace-nowrap"
+                                    title={`Competência proporcional neste mês (${shortBr(share.overlapStartIso)} a ${shortBr(share.overlapEndIso)})`}
+                                  >
+                                    • No mês: {share.daysInMonth}/{share.totalDays}d ({formatBRL(share.proportionalRent)})
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                           {isPaid && !isPrevContract && p.paidDate && p.paidDate !== p.date && (
                             <span className="whitespace-nowrap">
                               Pago em {new Date(p.paidDate + 'T12:00:00').toLocaleDateString('pt-BR')}
@@ -5807,25 +5819,123 @@ _Enviado via sistema de gestão de frota._`;
                       </div>
                     </div>
 
-                    {/* Totais do Mês Atual */}
-                    {allPayments.length > 0 && (
-                      <div className="flex flex-col gap-1.5 text-[11px] text-gray-400 pt-2 border-t border-white/5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span>Total Recebido no Mês ({paidMonthPayments.length} pago(s)):</span>
-                          <span className="font-mono tabular-nums text-emerald-400 font-bold text-xs whitespace-nowrap">
-                            {formatBRL(totalMonthPaid)}
-                          </span>
-                        </div>
-                        {(archivedPayments.length > 0 || futurePayments.some((p) => isWeeklyPaymentPaid(p))) && (
-                          <div className="flex items-center justify-between gap-2 text-[10px] text-gray-500">
-                            <span>Total Geral Pago (Histórico):</span>
-                            <span className="font-mono tabular-nums whitespace-nowrap">{formatBRL(totalAllPaid)}</span>
+                    {/* Totais do Mês Atual + Competência Proporcional + Saldo de Diárias */}
+                    {(allPayments.length > 0 || dailyBalance.weeklyRate > 0) && (
+                      <div className="space-y-2.5 pt-2 border-t border-white/5">
+                        {allPayments.length > 0 && (
+                          <div className="flex flex-col gap-1.5 text-[11px] text-gray-400">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                Receita Proporcional no Mês ({monthAccrual.paidDaysInMonth}d pagos):
+                              </span>
+                              <span className="font-mono tabular-nums text-emerald-400 font-bold text-xs whitespace-nowrap">
+                                {formatBRL(monthAccrual.paidTotalCompetencia)}
+                              </span>
+                            </div>
+                            {Math.abs(totalMonthPaid - monthAccrual.paidTotalCompetencia) > 0.01 && (
+                              <div className="flex items-center justify-between gap-2 text-[10px] text-gray-400">
+                                <span>Recebido por Data no Mês ({paidMonthPayments.length} pago(s)):</span>
+                                <span className="font-mono tabular-nums text-gray-200 whitespace-nowrap">
+                                  {formatBRL(totalMonthPaid)}
+                                </span>
+                              </div>
+                            )}
+                            {monthAccrual.crossMonthContributions.length > 0 && (
+                              <div className="text-[10px] text-cyan-300/90 bg-cyan-500/10 border border-cyan-500/20 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                                {monthAccrual.crossMonthContributions.map(({ payment, share, isPaid }) => {
+                                  const fmt = (iso: string) => {
+                                    const pts = iso.split('-');
+                                    return pts.length === 3 ? `${pts[2]}/${pts[1]}` : iso;
+                                  };
+                                  return (
+                                    <div key={`cm-${payment.id}`} className="flex items-center justify-between gap-2">
+                                      <span className="truncate">
+                                        {isPaid ? '✓' : '•'} {share.daysInMonth}d ({fmt(share.overlapStartIso)}–{fmt(share.overlapEndIso)}) da parcela de {fmt(payment.date)}
+                                      </span>
+                                      <span className="font-mono tabular-nums shrink-0">
+                                        {formatBRL(share.proportionalRent)}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {(archivedPayments.length > 0 || futurePayments.some((p) => isWeeklyPaymentPaid(p))) && (
+                              <div className="flex items-center justify-between gap-2 text-[10px] text-gray-500">
+                                <span>Total Aluguel Pago (Contrato):</span>
+                                <span className="font-mono tabular-nums whitespace-nowrap">{formatBRL(totalAllPaid)}</span>
+                              </div>
+                            )}
+                            {(pendingMonthPayments.length > 0 || monthAccrual.pendingTotalCompetencia > 0) && (
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-amber-300/90">
+                                <span>
+                                  Em aberto / Previsto no Mês ({monthAccrual.pendingDaysInMonth}d):
+                                </span>
+                                <span className="font-mono tabular-nums font-bold whitespace-nowrap">
+                                  {formatBRL(monthAccrual.pendingTotalCompetencia || totalMonthPending)}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         )}
-                        {pendingMonthPayments.length > 0 && (
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-amber-300/90">
-                            <span>Em aberto / Previsto no Mês ({pendingMonthPayments.length} parcela(s)):</span>
-                            <span className="font-mono tabular-nums font-bold whitespace-nowrap">{formatBRL(totalMonthPending)}</span>
+
+                        {dailyBalance.weeklyRate > 0 && dailyBalance.daysElapsed > 0 && (
+                          <div className="p-2.5 rounded-xl bg-black/40 border border-white/10 space-y-1.5 text-[10px]">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="font-bold text-gray-300 uppercase tracking-wider text-[9px]">
+                                Saldo Proporcional de Diárias (Contrato)
+                              </span>
+                              <span className="font-mono text-gray-400 text-[9px]">
+                                Diária: {formatBRL(dailyBalance.dailyRate)}/dia
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2 pt-1 border-t border-white/5">
+                              <div>
+                                <span className="text-gray-400 block text-[9px]">
+                                  Devido ({dailyBalance.daysElapsed}d)
+                                </span>
+                                <span className="font-mono tabular-nums font-bold text-gray-200">
+                                  {formatBRL(dailyBalance.expectedRentToDate)}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-gray-400 block text-[9px]">
+                                  Pago ({dailyBalance.paidDaysEquivalent}d)
+                                </span>
+                                <span className="font-mono tabular-nums font-bold text-emerald-300">
+                                  {formatBRL(dailyBalance.totalRentPaid)}
+                                </span>
+                              </div>
+                              <div className="text-right">
+                                <span className="text-gray-400 block text-[9px]">
+                                  {dailyBalance.status === 'credit'
+                                    ? `Sobra (+${dailyBalance.balanceDaysEquivalent}d)`
+                                    : dailyBalance.status === 'debt'
+                                    ? `Falta (-${dailyBalance.balanceDaysEquivalent}d)`
+                                    : 'Em dia'}
+                                </span>
+                                <span
+                                  className={`font-mono tabular-nums font-bold ${
+                                    dailyBalance.status === 'credit'
+                                      ? 'text-emerald-400'
+                                      : dailyBalance.status === 'debt'
+                                      ? 'text-rose-400'
+                                      : 'text-emerald-400'
+                                  }`}
+                                >
+                                  {dailyBalance.status === 'credit'
+                                    ? `+${formatBRL(dailyBalance.balance)}`
+                                    : dailyBalance.status === 'debt'
+                                    ? `-${formatBRL(Math.abs(dailyBalance.balance))}`
+                                    : 'R$ 0,00'}
+                                </span>
+                              </div>
+                            </div>
+                            {dailyBalance.totalTollPaid > 0 && (
+                              <p className="text-[9px] text-amber-300/80 pt-0.5">
+                                * Aluguel líquido: exclui {formatBRL(dailyBalance.totalTollPaid)} de pedágio/tag já pago.
+                              </p>
+                            )}
                           </div>
                         )}
                       </div>
