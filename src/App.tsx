@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Vehicle, FuelLog, MaintenanceLog, ExpenseLog, AgendaContact, Vistoria, VehicleDocument, FinalizedContract, SinistroLog, LateContractDebit, CustomReminder, TireState, isWeeklyPaymentPaid } from './types';
+import { Vehicle, FuelLog, MaintenanceLog, ExpenseLog, AgendaContact, Vistoria, VehicleDocument, FinalizedContract, SinistroLog, LateContractDebit, CustomReminder, TireState, isWeeklyPaymentPaid, getFineAdminFee, getFineTotal } from './types';
 import { decodeVistoriaParams } from './utils/vistoriaUrl';
 import { 
   INITIAL_VEHICLES, 
@@ -209,6 +209,35 @@ function cleanVistoriasForCloud(vistoriasList: Vistoria[]): Vistoria[] {
     return {
       ...v,
       photos: cleanPhotos
+    };
+  });
+}
+
+function cleanFinalizedContractsForCloud(contractsList: FinalizedContract[]): FinalizedContract[] {
+  if (!Array.isArray(contractsList)) return [];
+  return contractsList.map((c) => {
+    const cleanSnapshot = c.vehicleSnapshot
+      ? {
+          ...c.vehicleSnapshot,
+          documents: (c.vehicleSnapshot.documents || []).map((docItem) =>
+            docItem.contentUrl && docItem.contentUrl.length > 150000
+              ? { ...docItem, contentUrl: '' }
+              : docItem
+          ),
+        }
+      : c.vehicleSnapshot;
+    const cleanLateDebits = (c.lateDebits || []).map((d) =>
+      d.attachmentUrl && d.attachmentUrl.length > 200000
+        ? { ...d, attachmentUrl: '' }
+        : d
+    );
+    return {
+      ...c,
+      pdfDataUrl: c.pdfDataUrl && c.pdfDataUrl.length > 350000 ? '' : c.pdfDataUrl,
+      preFinalizePdfDataUrl:
+        c.preFinalizePdfDataUrl && c.preFinalizePdfDataUrl.length > 350000 ? '' : c.preFinalizePdfDataUrl,
+      vehicleSnapshot: cleanSnapshot,
+      lateDebits: cleanLateDebits,
     };
   });
 }
@@ -451,30 +480,41 @@ export default function App() {
       'Nível de combustivel',
       'Câmera do carro (Tirar foto)',
       'Cartão de memória (Tirar foto)',
-      'Rastreador está funcionando?'
+      'Rastreador está funcionando?',
+      'Tag'
     ];
     const saved = localStorage.getItem('fleet_checklist_config');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const hasAnyTriangulo = parsed.some(item => item.toLowerCase().includes('triângulo') || item.toLowerCase().includes('triangulo'));
-          const hasAnyCamera = parsed.some(item => item.toLowerCase().includes('câmera') || item.toLowerCase().includes('camera'));
-          const hasAnySd = parsed.some(item => item.toLowerCase().includes('cartão') || item.toLowerCase().includes('cartao') || item.toLowerCase().includes('memória') || item.toLowerCase().includes('memoria'));
-          const hasAnyTracker = parsed.some(item => item.toLowerCase().includes('rastreador'));
+          let changed = false;
+          const normalized = parsed.reduce<string[]>((acc, item) => {
+            const nextItem = item.trim().toLowerCase() === 'confirmação de tag' ? 'Tag' : item;
+            if (nextItem !== item) changed = true;
+            if (!acc.includes(nextItem)) acc.push(nextItem);
+            return acc;
+          }, []);
+
+          const hasAnyTriangulo = normalized.some(item => item.toLowerCase().includes('triângulo') || item.toLowerCase().includes('triangulo'));
+          const hasAnyCamera = normalized.some(item => item.toLowerCase().includes('câmera') || item.toLowerCase().includes('camera'));
+          const hasAnySd = normalized.some(item => item.toLowerCase().includes('cartão') || item.toLowerCase().includes('cartao') || item.toLowerCase().includes('memória') || item.toLowerCase().includes('memoria'));
+          const hasAnyTracker = normalized.some(item => item.toLowerCase().includes('rastreador'));
+          const hasAnyTag = normalized.some(item => /\btag\b/i.test(item));
 
           const toAdd: string[] = [];
           if (!hasAnyTriangulo) toAdd.push('Triângulo');
           if (!hasAnyCamera) toAdd.push('Câmera do carro (Tirar foto)');
           if (!hasAnySd) toAdd.push('Cartão de memória (Tirar foto)');
           if (!hasAnyTracker) toAdd.push('Rastreador está funcionando?');
+          if (!hasAnyTag) toAdd.push('Tag');
 
-          if (toAdd.length > 0) {
-            const merged = [...parsed, ...toAdd];
+          if (toAdd.length > 0 || changed) {
+            const merged = [...normalized, ...toAdd];
             localStorage.setItem('fleet_checklist_config', JSON.stringify(merged));
             return merged;
           }
-          return parsed;
+          return normalized;
         }
       } catch (e) {}
     }
@@ -1273,6 +1313,8 @@ export default function App() {
         cleanData = cleanVehiclesForCloud(data);
       } else if (field === 'vistorias' && Array.isArray(data)) {
         cleanData = cleanVistoriasForCloud(data);
+      } else if (field === 'finalizedContracts' && Array.isArray(data)) {
+        cleanData = cleanFinalizedContractsForCloud(data);
       }
 
       const serialized = JSON.stringify(cleanData);
@@ -1491,8 +1533,14 @@ export default function App() {
             lastSyncedJsonRef.current['expenseLogs'] = JSON.stringify(d.expenseLogs);
             setExpenseLogs(d.expenseLogs);
           }
-          if (d.finalizedContracts && Array.isArray(d.finalizedContracts)) {
-            lastSyncedJsonRef.current['finalizedContracts'] = JSON.stringify(d.finalizedContracts);
+          const lastFinalizedEdit = lastUpdateTimestampRef.current['finalizedContracts'] || 0;
+          if (
+            d.finalizedContracts &&
+            Array.isArray(d.finalizedContracts) &&
+            !pendingCloudSyncRef.current['finalizedContracts'] &&
+            Date.now() - lastFinalizedEdit >= 5000
+          ) {
+            lastSyncedJsonRef.current['finalizedContracts'] = JSON.stringify(cleanFinalizedContractsForCloud(d.finalizedContracts));
             setFinalizedContracts(d.finalizedContracts);
           }
           if (d.sinistroLogs && Array.isArray(d.sinistroLogs)) {
@@ -1720,7 +1768,17 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem('fleet_finalized_contracts', JSON.stringify(finalizedContracts));
-    } catch (e) { console.warn('Storage quota exceeded', e); }
+    } catch (e) {
+      console.warn('Storage quota exceeded, storing lean finalizedContracts in localStorage', e);
+      try {
+        localStorage.setItem(
+          'fleet_finalized_contracts',
+          JSON.stringify(cleanFinalizedContractsForCloud(finalizedContracts))
+        );
+      } catch (err2) {
+        console.warn('Failed to store lean finalizedContracts in localStorage', err2);
+      }
+    }
 
     saveToCloud('finalizedContracts', finalizedContracts);
   }, [finalizedContracts]);
@@ -1734,6 +1792,7 @@ export default function App() {
   }, [customReminders]);
 
   const handleDeleteFinalizedContract = (id: string) => {
+    lastUpdateTimestampRef.current['finalizedContracts'] = Date.now();
     setFinalizedContracts((prev) => prev.filter((c) => c.id !== id));
   };
 
@@ -2056,6 +2115,156 @@ export default function App() {
         })
       : archivedVehicle;
     setVehicles((prev) => prev.map((v) => (v.id === vehicle.id ? finalVehicle : v)));
+
+    // Sync fines added/updated/deleted on the vehicle to any matching pre_finalized contract (30d awaiting period)
+    const prevFinesList = prevVehicle?.fines || [];
+    const nextFinesList = finalVehicle.fines || [];
+    const finesChanged =
+      prevFinesList.length !== nextFinesList.length ||
+      nextFinesList.some((f, idx) => {
+        const pf = prevFinesList[idx];
+        return (
+          !pf ||
+          pf.id !== f.id ||
+          pf.status !== f.status ||
+          getFineTotal(pf) !== getFineTotal(f) ||
+          pf.descricao !== f.descricao ||
+          pf.dataHora !== f.dataHora ||
+          pf.driverName !== f.driverName
+        );
+      });
+
+    if (finesChanged) {
+      const cleanPlate = (finalVehicle.plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      const normName = (s?: string) => (s || '').trim().toLowerCase();
+      const activeDriverNorm = normName(finalVehicle.driver);
+      const isGenericName = (s?: string) => {
+        const n = normName(s);
+        return !n || n === 'não atribuído' || n === 'nao atribuido' || n === 'não informado' || n === 'nao informado' || n === 'motorista';
+      };
+
+      setFinalizedContracts((prevContracts) => {
+        const matchingPreIdx = prevContracts.findIndex(
+          (c) =>
+            c.status === 'pre_finalized' &&
+            (c.vehicleId === finalVehicle.id ||
+              (cleanPlate && (c.plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase() === cleanPlate))
+        );
+        if (matchingPreIdx < 0) return prevContracts;
+
+        let anyContractChanged = false;
+        const nextContracts = prevContracts.map((c) => {
+          if (
+            c.status !== 'pre_finalized' ||
+            (c.vehicleId !== finalVehicle.id &&
+              (!cleanPlate || (c.plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase() !== cleanPlate))
+          ) {
+            return c;
+          }
+
+          const initialSnapshotFineIds = new Set((c.vehicleSnapshot?.fines || []).map((sf) => sf.id));
+          let nextDebits = [...(c.lateDebits || [])];
+          let debitsChanged = false;
+
+          // Remove linked late-fine entries if deleted from vehicle.fines
+          const nextFineIdSet = new Set(nextFinesList.map((f) => f.id));
+          const prevFineIdSet = new Set(prevFinesList.map((f) => f.id));
+          nextDebits = nextDebits.filter((d) => {
+            if (!d.id.startsWith('late-fine-')) return true;
+            const fid = d.id.slice('late-fine-'.length);
+            if (prevFineIdSet.has(fid) && !nextFineIdSet.has(fid)) {
+              debitsChanged = true;
+              return false;
+            }
+            return true;
+          });
+
+          // Upsert or remove fine debits belonging to this pre-finalized contract
+          nextFinesList.forEach((fine) => {
+            if (initialSnapshotFineIds.has(fine.id)) return;
+            const linkedId = `late-fine-${fine.id}`;
+            const fineIsGeneric = isGenericName(fine.driverName);
+            const belongsToActive =
+              Boolean(activeDriverNorm) && !fineIsGeneric && doesFineBelongToDriver(fine, finalVehicle.driver);
+            const belongsToContractDriver =
+              Boolean(normName(c.driver)) && !fineIsGeneric && doesFineBelongToDriver(fine, c.driver);
+            const inContractPeriod =
+              Boolean(c.startDate && fine.dataHora && fine.dataHora >= c.startDate && (!c.returnDate || fine.dataHora <= c.returnDate));
+            const isMostRecentForVehicle = prevContracts[matchingPreIdx]?.id === c.id;
+            const belongsToThisContract =
+              !belongsToActive &&
+              (belongsToContractDriver ||
+                (isMostRecentForVehicle && inContractPeriod) ||
+                (isMostRecentForVehicle && !activeDriverNorm && fineIsGeneric));
+
+            if (!belongsToThisContract) return;
+
+            const isPaid = fine.status === 'Paga pelo Locatário' || fine.status === 'Paga pela Locadora';
+            const existingIdx = nextDebits.findIndex((d) => d.id === linkedId);
+
+            if (isPaid) {
+              if (existingIdx >= 0) {
+                nextDebits.splice(existingIdx, 1);
+                debitsChanged = true;
+              }
+              return;
+            }
+
+            const totalAmt = Number(getFineTotal(fine).toFixed(2));
+            if (totalAmt <= 0) return;
+            const admFeeAmt = Number(getFineAdminFee(fine).toFixed(2));
+            const debitEntry: LateContractDebit = {
+              id: linkedId,
+              date: fine.dataHora || getTodayIsoLocal(),
+              category: 'Multa',
+              description: fine.descricao || 'Multa de Trânsito',
+              amount: totalAmt,
+              adminFeePct: fine.applyAdminFee ? (fine.adminFeePct ?? 20) : undefined,
+              adminFeeAmount: admFeeAmt > 0 ? admFeeAmt : undefined,
+              notes: fine.extraAdminFineReason || undefined,
+              attachmentUrl: fine.notificationUrl || undefined,
+              attachmentName: fine.notificationUrl ? 'Notificacao_Multa' : undefined,
+              attachmentType: fine.notificationUrl
+                ? fine.notificationUrl.startsWith('data:application/pdf')
+                  ? 'pdf'
+                  : 'image'
+                : undefined,
+            };
+
+            if (existingIdx >= 0) {
+              const cur = nextDebits[existingIdx];
+              if (
+                cur.amount !== debitEntry.amount ||
+                cur.description !== debitEntry.description ||
+                cur.date !== debitEntry.date ||
+                cur.adminFeeAmount !== debitEntry.adminFeeAmount
+              ) {
+                nextDebits[existingIdx] = debitEntry;
+                debitsChanged = true;
+              }
+            } else {
+              nextDebits = [debitEntry, ...nextDebits];
+              debitsChanged = true;
+            }
+          });
+
+          if (!debitsChanged) return c;
+          anyContractChanged = true;
+          return {
+            ...c,
+            initialSettlement: c.initialSettlement || c.settlement,
+            lateDebits: nextDebits,
+            settlement: recalculateSettlementWithLateDebits(c, nextDebits),
+          };
+        });
+
+        if (anyContractChanged) {
+          lastUpdateTimestampRef.current['finalizedContracts'] = Date.now();
+          return nextContracts;
+        }
+        return prevContracts;
+      });
+    }
 
     const activeContact = buildContactFromVehicle(finalVehicle);
     if (activeContact) {
@@ -2848,6 +3057,7 @@ export default function App() {
           sinistroLogsSnapshot: vehicleSinistrosSnapshot,
         };
 
+        lastUpdateTimestampRef.current['finalizedContracts'] = Date.now();
         setFinalizedContracts((prev) => [preFinalizedContract, ...prev]);
 
         await schedule30DayQuitationReminder({
@@ -2909,6 +3119,7 @@ export default function App() {
           sinistroLogsSnapshot: vehicleSinistrosSnapshot,
         };
 
+        lastUpdateTimestampRef.current['finalizedContracts'] = Date.now();
         setFinalizedContracts((prev) => [newContract, ...prev]);
       }
 
@@ -3081,6 +3292,18 @@ export default function App() {
     const sumCat = (cat: LateContractDebit['category']) =>
       updatedDebits.filter((d) => d.category === cat).reduce((s, d) => s + (d.amount || 0), 0);
 
+    const baseDiscounts =
+      (base.descontoAluguelPendente || 0) +
+      (base.descontoAvarias || 0) +
+      (base.descontoLavagem || 0) +
+      (base.descontoCombustivel || 0) +
+      (base.descontoMultas || 0) +
+      (base.descontoPedagios || 0);
+    const creditAdjustment =
+      typeof base.surplusRentCredit === 'number'
+        ? base.surplusRentCredit
+        : Number(((base.saldoFinal ?? (base.caucaoOriginal - baseDiscounts)) - (base.caucaoOriginal - baseDiscounts)).toFixed(2));
+
     const next: CaucaoSettlementData = {
       ...base,
       descontoAvarias: Number((base.descontoAvarias + sumCat('Avaria')).toFixed(2)),
@@ -3088,6 +3311,7 @@ export default function App() {
       descontoCombustivel: Number((base.descontoCombustivel + sumCat('Combustível')).toFixed(2)),
       descontoMultas: Number((base.descontoMultas + sumCat('Multa')).toFixed(2)),
       descontoPedagios: Number(((base.descontoPedagios || 0) + sumCat('Pedágio') + sumCat('Outros')).toFixed(2)),
+      surplusRentCredit: creditAdjustment > 0 ? creditAdjustment : base.surplusRentCredit,
       saldoFinal: 0,
     };
 
@@ -3098,11 +3322,12 @@ export default function App() {
       next.descontoCombustivel +
       next.descontoMultas +
       (next.descontoPedagios || 0);
-    next.saldoFinal = Number((next.caucaoOriginal - totalDiscounts).toFixed(2));
+    next.saldoFinal = Number((next.caucaoOriginal + creditAdjustment - totalDiscounts).toFixed(2));
     return next;
   };
 
   const handleAddLateDebitToContract = (contractId: string, debit: LateContractDebit) => {
+    lastUpdateTimestampRef.current['finalizedContracts'] = Date.now();
     setFinalizedContracts((prev) =>
       prev.map((c) => {
         if (c.id !== contractId) return c;
@@ -3121,6 +3346,7 @@ export default function App() {
   };
 
   const handleRemoveLateDebitFromContract = (contractId: string, debitId: string) => {
+    lastUpdateTimestampRef.current['finalizedContracts'] = Date.now();
     setFinalizedContracts((prev) =>
       prev.map((c) => {
         if (c.id !== contractId) return c;
@@ -3206,6 +3432,7 @@ export default function App() {
         console.warn('Could not auto-trigger browser download:', saveErr);
       }
 
+      lastUpdateTimestampRef.current['finalizedContracts'] = Date.now();
       setFinalizedContracts((prev) =>
         prev.map((c) =>
           c.id === contractId
@@ -3732,13 +3959,18 @@ export default function App() {
       setChecklistConfig([
         'Estepe',
         'Chaves de roda',
+        'Triângulo',
         'Frente do carro',
         'Fundo do carro',
         'Lateral direita',
         'Lateral esquerda',
         'Estofados frente',
         'Estofados trás',
-        'Nível de combustivel'
+        'Nível de combustivel',
+        'Câmera do carro (Tirar foto)',
+        'Cartão de memória (Tirar foto)',
+        'Rastreador está funcionando?',
+        'Tag'
       ]);
     }
 

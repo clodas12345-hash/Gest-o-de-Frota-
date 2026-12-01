@@ -467,6 +467,7 @@ export interface CaucaoSettlementData {
   totalPaid?: number;
   earlyFineRatePct?: number;
   earlyFineAmount?: number;
+  surplusRentCredit?: number;
 }
 
 export interface LateContractDebit {

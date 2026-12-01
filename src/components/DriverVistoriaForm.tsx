@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Camera, Check, X, ShieldCheck, FileCheck2, Trash2, Send, Info, ZoomIn, Gauge, Sparkles, Radio, HardDrive, Video } from 'lucide-react';
+import { Camera, Check, X, ShieldCheck, FileCheck2, Trash2, Send, Info, ZoomIn, Gauge, Sparkles, Radio, HardDrive, Video, Tag } from 'lucide-react';
 import { Vehicle, Vistoria } from '../types';
 import { generateVistoriaPDF } from '../utils/pdfGenerator';
 import { openWhatsAppUrl } from '../utils/whatsapp';
@@ -110,11 +110,22 @@ export function DriverVistoriaForm({
     }
   }, [initialParams, initialType, vistoriaRequest]);
 
+  const TAG_CONFIRMATION_ITEM = 'Tag';
+  const ensureTagConfirmationItem = (items: string[]): string[] => {
+    const normalized = items.reduce<string[]>((acc, item) => {
+      const next = item.trim().toLowerCase() === 'confirmação de tag' ? TAG_CONFIRMATION_ITEM : item;
+      if (!acc.includes(next)) acc.push(next);
+      return acc;
+    }, []);
+    if (normalized.some(item => /\btag\b/i.test(item))) return normalized;
+    return [...normalized, TAG_CONFIRMATION_ITEM];
+  };
+
   const [checklist, setChecklist] = useState<Record<string, { isOk: boolean, photoUrl: string | null }>>(() => {
     // Prioritize vistoriaRequest items first (Firestore)
     if (vistoriaRequest && Array.isArray(vistoriaRequest.items) && vistoriaRequest.items.length > 0) {
       const initial: Record<string, { isOk: boolean, photoUrl: string | null }> = {};
-      vistoriaRequest.items.forEach((item: string) => {
+      ensureTagConfirmationItem(vistoriaRequest.items).forEach((item: string) => {
         initial[item] = { isOk: true, photoUrl: null };
       });
       return initial;
@@ -125,7 +136,7 @@ export function DriverVistoriaForm({
       const parsedItems = itemsFromUrl.split(',').map(s => decodeURIComponent(s.trim())).filter(Boolean);
       if (parsedItems.length > 0) {
         const initial: Record<string, { isOk: boolean, photoUrl: string | null }> = {};
-        parsedItems.forEach(item => {
+        ensureTagConfirmationItem(parsedItems).forEach(item => {
           initial[item] = { isOk: true, photoUrl: null };
         });
         return initial;
@@ -146,7 +157,8 @@ export function DriverVistoriaForm({
         'Lateral esquerda',
         'Estofados frente',
         'Estofados trás',
-        'Nível de combustivel'
+        'Nível de combustivel',
+        TAG_CONFIRMATION_ITEM
       ] : [
         'Estepe',
         'Chaves de roda',
@@ -157,7 +169,8 @@ export function DriverVistoriaForm({
         'Lateral esquerda',
         'Estofados frente',
         'Estofados trás',
-        'Nível de combustivel'
+        'Nível de combustivel',
+        TAG_CONFIRMATION_ITEM
       ];
     }
 
@@ -167,6 +180,8 @@ export function DriverVistoriaForm({
         return !lower.includes('estepe') && !lower.includes('step') && !lower.includes('chave de roda') && !lower.includes('chaves de roda') && !lower.includes('triângulo') && !lower.includes('triangulo');
       });
     }
+
+    baseList = ensureTagConfirmationItem(baseList);
 
     const initial: Record<string, { isOk: boolean, photoUrl: string | null }> = {};
     baseList.forEach(item => {
@@ -180,7 +195,7 @@ export function DriverVistoriaForm({
     const itemsFromUrl = getParamFromUrlOrProps('items') || getParamFromUrlOrProps('item');
     if (vistoriaRequest && Array.isArray(vistoriaRequest.items) && vistoriaRequest.items.length > 0) {
       const newChecklist: Record<string, { isOk: boolean, photoUrl: string | null }> = {};
-      vistoriaRequest.items.forEach((item: string) => {
+      ensureTagConfirmationItem(vistoriaRequest.items).forEach((item: string) => {
         newChecklist[item] = { isOk: true, photoUrl: null };
       });
       setChecklist(newChecklist);
@@ -190,7 +205,7 @@ export function DriverVistoriaForm({
       const parsedItems = itemsFromUrl.split(',').map(s => decodeURIComponent(s.trim())).filter(Boolean);
       if (parsedItems.length > 0) {
         const newChecklist: Record<string, { isOk: boolean, photoUrl: string | null }> = {};
-        parsedItems.forEach(item => {
+        ensureTagConfirmationItem(parsedItems).forEach(item => {
           newChecklist[item] = { isOk: true, photoUrl: null };
         });
         setChecklist(newChecklist);
@@ -213,7 +228,8 @@ export function DriverVistoriaForm({
         'Lateral esquerda',
         'Estofados frente',
         'Estofados trás',
-        'Nível de combustivel'
+        'Nível de combustivel',
+        TAG_CONFIRMATION_ITEM
       ] : [
         'Estepe',
         'Chaves de roda',
@@ -224,7 +240,8 @@ export function DriverVistoriaForm({
         'Lateral esquerda',
         'Estofados frente',
         'Estofados trás',
-        'Nível de combustivel'
+        'Nível de combustivel',
+        TAG_CONFIRMATION_ITEM
       ];
     }
 
@@ -234,6 +251,8 @@ export function DriverVistoriaForm({
         return !lower.includes('estepe') && !lower.includes('step') && !lower.includes('chave de roda') && !lower.includes('chaves de roda') && !lower.includes('triângulo') && !lower.includes('triangulo');
       });
     }
+
+    baseList = ensureTagConfirmationItem(baseList);
 
     const initial: Record<string, { isOk: boolean, photoUrl: string | null }> = {};
     baseList.forEach(item => {
@@ -261,7 +280,10 @@ export function DriverVistoriaForm({
   const odometerCameraRef = useRef<HTMLInputElement>(null);
   const requestToken = getParamFromUrlOrProps('reqId');
 
-  const allPhotosTaken = Object.values(checklist).every(item => item.isOk ? true : (item.photoUrl !== null));
+  const allPhotosTaken = Object.entries(checklist).every(([key, item]) => {
+    if (key.toLowerCase().includes('rastreador') || /\btag\b/i.test(key)) return true;
+    return item.isOk ? true : (item.photoUrl !== null);
+  });
   const getSubmissionStorageKey = () => `vistoria_submitted_${vehicle?.id || 'unknown'}_${requestToken || 'new'}`;
 
   useEffect(() => {
@@ -868,6 +890,8 @@ ${notes.trim() ? `📝 *Observações:* ${notes.trim()}\n` : ''}
                   const isCameraItem = lower.includes('câmera') || lower.includes('camera');
                   const isSdItem = lower.includes('cartão') || lower.includes('cartao') || lower.includes('memória') || lower.includes('memoria');
                   const isTrackerItem = lower.includes('rastreador');
+                  const isTagItem = /\btag\b/i.test(key);
+                  const isSimNaoConfirmation = isTrackerItem || isTagItem;
 
                   return (
                     <div 
@@ -875,6 +899,8 @@ ${notes.trim() ? `📝 *Observações:* ${notes.trim()}\n` : ''}
                       className={`bg-black/40 rounded-xl border transition-all overflow-hidden ${
                         isTrackerItem 
                           ? 'border-indigo-500/30 shadow-indigo-950/20 shadow-lg' 
+                          : isTagItem
+                          ? 'border-amber-500/30 shadow-amber-950/20 shadow-lg'
                           : isCameraItem || isSdItem
                           ? 'border-emerald-500/30 shadow-emerald-950/20 shadow-lg'
                           : 'border-white/5'
@@ -891,6 +917,7 @@ ${notes.trim() ? `📝 *Observações:* ${notes.trim()}\n` : ''}
                           {isCameraItem && <Video className="w-4 h-4 text-emerald-400 shrink-0" />}
                           {isSdItem && <HardDrive className="w-4 h-4 text-emerald-400 shrink-0" />}
                           {isTrackerItem && <Radio className="w-4 h-4 text-indigo-400 shrink-0" />}
+                          {isTagItem && <Tag className="w-4 h-4 text-amber-400 shrink-0" />}
                           
                           <div className="flex flex-col">
                             <span className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
@@ -905,6 +932,11 @@ ${notes.trim() ? `📝 *Observações:* ${notes.trim()}\n` : ''}
                                   📡 Verificação de Segurança
                                 </span>
                               )}
+                              {isTagItem && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                  🏷️ Pedágio / Tag
+                                </span>
+                              )}
                             </span>
                             {isCameraItem && (
                               <span className="text-[10px] text-gray-400 mt-0.5">Tirar foto nítida da câmera instalada no veículo</span>
@@ -917,11 +949,16 @@ ${notes.trim() ? `📝 *Observações:* ${notes.trim()}\n` : ''}
                                 Confirmar se o rastreador está ativo, comunicando e operacional
                               </span>
                             )}
+                            {isTagItem && (
+                              <span className="text-[10px] text-amber-300/80 mt-0.5 font-medium">
+                                Confirmar se a Tag de pedágio está instalada e funcionando no veículo
+                              </span>
+                            )}
                           </div>
                         </div>
 
                         {/* Status Toggle / Icon */}
-                        {isTrackerItem ? (
+                        {isSimNaoConfirmation ? (
                           <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
@@ -955,8 +992,8 @@ ${notes.trim() ? `📝 *Observações:* ${notes.trim()}\n` : ''}
                         )}
                       </div>
 
-                      {/* Photo Capture Section - Not needed for Rastreador (Sim/Não only) */}
-                      {!isTrackerItem && (
+                      {/* Photo Capture Section - Not needed for Rastreador or Tag confirmation (Sim/Não only) */}
+                      {!isSimNaoConfirmation && (
                         <div className="p-3 border-t border-white/5 flex flex-col gap-2 bg-black/20">
                           {!state.photoUrl ? (
                             <button

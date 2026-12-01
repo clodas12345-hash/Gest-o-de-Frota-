@@ -748,7 +748,8 @@ export function ConfirmFinalizeContractModal({
                   expectedTotal,
                   totalPaid,
                   earlyFineRatePct,
-                  earlyFineAmount
+                  earlyFineAmount,
+                  surplusRentCredit
                 },
                 true
               )
@@ -783,7 +784,8 @@ export function ConfirmFinalizeContractModal({
                   expectedTotal,
                   totalPaid,
                   earlyFineRatePct,
-                  earlyFineAmount
+                  earlyFineAmount,
+                  surplusRentCredit
                 },
                 false
               )

@@ -92,7 +92,8 @@ import {
   AlertOctagon,
   CircleDot,
   Radio,
-  RotateCw
+  RotateCw,
+  Tag
 } from 'lucide-react';
 import { VistoriaComparatorModal } from './VistoriaComparatorModal';
 import { VehicleProfitabilityModal } from './VehicleProfitabilityModal';
@@ -372,7 +373,8 @@ const DEFAULT_CHECKLIST_ITEMS = [
   'Nível de combustivel',
   'Câmera do carro (Foto)',
   'Cartão de memória (Foto)',
-  'Rastreador está funcionando?'
+  'Rastreador está funcionando?',
+  'Tag'
 ];
 
 export const getChecklistForVistoriaType = (type: string, customConfig?: string[]): string[] => {
@@ -380,7 +382,11 @@ export const getChecklistForVistoriaType = (type: string, customConfig?: string[
   let base: string[] = [];
   
   if (customConfig && customConfig.length > 0) {
-    base = [...customConfig];
+    base = customConfig.reduce<string[]>((acc, item) => {
+      const normalized = item.trim().toLowerCase() === 'confirmação de tag' ? 'Tag' : item;
+      if (!acc.includes(normalized)) acc.push(normalized);
+      return acc;
+    }, []);
   } else {
     base = isPeriodica ? [
       'Frente do carro',
@@ -389,7 +395,8 @@ export const getChecklistForVistoriaType = (type: string, customConfig?: string[
       'Lateral esquerda',
       'Estofados frente',
       'Estofados trás',
-      'Nível de combustivel'
+      'Nível de combustivel',
+      'Tag'
     ] : [
       'Estepe',
       'Chaves de roda',
@@ -400,7 +407,8 @@ export const getChecklistForVistoriaType = (type: string, customConfig?: string[
       'Lateral esquerda',
       'Estofados frente',
       'Estofados trás',
-      'Nível de combustivel'
+      'Nível de combustivel',
+      'Tag'
     ];
   }
 
@@ -423,6 +431,10 @@ export const getChecklistForVistoriaType = (type: string, customConfig?: string[
     if (!hasSd) base.push('Cartão de memória (Foto)');
     if (!hasTracker) base.push('Rastreador está funcionando?');
   }
+
+  // Tag obrigatória em todas as vistorias (entrega, periódica e devolução)
+  const hasTag = base.some(item => /\btag\b/i.test(item));
+  if (!hasTag) base.push('Tag');
 
   return base;
 };
@@ -7030,19 +7042,28 @@ _Enviado via sistema de gestão de frota._`;
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {availableChecklistItems.map((item) => {
                         const isTracker = item.toLowerCase().includes('rastreador');
+                        const isTag = /\btag\b/i.test(item);
                         const isChecked = newVistoriaChecklist[item] ?? true;
 
-                        if (isTracker) {
+                        if (isTracker || isTag) {
                           return (
                             <div
                               key={item}
                               className="flex items-center justify-between p-2 rounded-lg border bg-white/5 border-white/10 sm:col-span-2"
                             >
                               <div className="flex items-center gap-2">
-                                <Radio className="w-4 h-4 text-indigo-400 shrink-0" />
+                                {isTag ? (
+                                  <Tag className="w-4 h-4 text-amber-400 shrink-0" />
+                                ) : (
+                                  <Radio className="w-4 h-4 text-indigo-400 shrink-0" />
+                                )}
                                 <div className="flex flex-col">
                                   <span className="text-[11px] font-bold text-white">{item}</span>
-                                  <span className="text-[9px] text-gray-400">Status operacional do rastreador</span>
+                                  <span className="text-[9px] text-gray-400">
+                                    {isTag
+                                      ? 'Confirmar se a Tag de pedágio está instalada e funcionando'
+                                      : 'Status operacional do rastreador'}
+                                  </span>
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5">
@@ -7107,6 +7128,7 @@ _Enviado via sistema de gestão de frota._`;
                         <li>Foto da <strong>câmera do carro</strong> instalada.</li>
                         <li>Foto do <strong>cartão de memória</strong>.</li>
                         <li>Verificação / Questionamento se o <strong>rastreador está funcionando</strong>.</li>
+                        <li>Confirmação se a <strong>Tag de pedágio</strong> está instalada e funcionando.</li>
                         <li>Foto do <strong>painel com quilometragem</strong>.</li>
                         <li>Foto da <strong>lataria</strong> (frente, traseira e laterais).</li>
                       </ul>
@@ -7405,30 +7427,44 @@ _Enviado via sistema de gestão de frota._`;
                               <div>
                                 <h4 className="text-[9px] font-bold text-gray-400 uppercase tracking-wider mb-1">Checklist Detalhado</h4>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                  {Object.entries({
-                                    pneusEstepe: 'Pneus e estepe',
-                                    faroisLanternas: 'Faróis e lanternas',
-                                    estofadosBancos: 'Estofados e bancos',
-                                    pinturaLataria: 'Pintura e lataria',
-                                    documentosVeiculo: 'Documentos no veículo (CRLV)',
-                                    nivelBateria: 'Nível de combustível',
-                                    limpeza: 'Limpeza interna e externa',
-                                    trianguloMacaco: 'Triângulo e macaco',
-                                    painelLuzes: 'Painel sem luzes de alerta',
-                                    chavesControles: 'Chaves e controles',
-                                  }).map(([itemKey, itemLabel]) => {
-                                    const isOk = v.checklist[itemKey as keyof typeof v.checklist];
-                                    return (
-                                      <div key={itemKey} className="flex items-center gap-1.5 text-[10px]">
-                                        {isOk ? (
-                                          <Check className="w-3 h-3 text-emerald-400 shrink-0" />
-                                        ) : (
-                                          <X className="w-3 h-3 text-rose-400 shrink-0" />
-                                        )}
-                                        <span className={isOk ? 'text-gray-300' : 'text-gray-500 line-through'}>{itemLabel}</span>
-                                      </div>
-                                    );
-                                  })}
+                                  {(() => {
+                                    const legacyLabels: Record<string, string> = {
+                                      pneusEstepe: 'Pneus e estepe',
+                                      faroisLanternas: 'Faróis e lanternas',
+                                      estofadosBancos: 'Estofados e bancos',
+                                      pinturaLataria: 'Pintura e lataria',
+                                      documentosVeiculo: 'Documentos no veículo (CRLV)',
+                                      nivelBateria: 'Nível de combustível',
+                                      limpeza: 'Limpeza interna e externa',
+                                      trianguloMacaco: 'Triângulo e macaco',
+                                      painelLuzes: 'Painel sem luzes de alerta',
+                                      chavesControles: 'Chaves e controles',
+                                    };
+                                    const entries = Object.entries(v.checklist || {});
+                                    const listToRender = entries.length > 0
+                                      ? entries.map(([k, val]) => [legacyLabels[k] || k, val] as [string, boolean])
+                                      : Object.entries(legacyLabels).map(([k, label]) => [label, Boolean(v.checklist?.[k as keyof typeof v.checklist])] as [string, boolean]);
+                                    return listToRender.map(([itemLabel, isOk]) => {
+                                      const isSimNao = itemLabel.toLowerCase().includes('rastreador') || /\btag\b/i.test(itemLabel);
+                                      return (
+                                        <div key={itemLabel} className="flex items-center gap-1.5 text-[10px]">
+                                          {isOk ? (
+                                            <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                                          ) : (
+                                            <X className="w-3 h-3 text-rose-400 shrink-0" />
+                                          )}
+                                          <span className={isOk ? 'text-gray-300' : 'text-gray-500 line-through'}>
+                                            {itemLabel}
+                                          </span>
+                                          {isSimNao && (
+                                            <span className={`text-[9px] font-bold px-1 rounded ${isOk ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'}`}>
+                                              {isOk ? 'Sim' : 'Não'}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    });
+                                  })()}
                                 </div>
                               </div>
 

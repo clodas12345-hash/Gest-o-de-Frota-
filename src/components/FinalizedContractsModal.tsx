@@ -81,6 +81,7 @@ export function FinalizedContractsModal({
   const [debitAttachmentUrl, setDebitAttachmentUrl] = useState<string>('');
   const [debitAttachmentName, setDebitAttachmentName] = useState<string>('');
   const [debitAttachmentType, setDebitAttachmentType] = useState<'image' | 'pdf' | undefined>(undefined);
+  const [debitFeedback, setDebitFeedback] = useState<{ contractId: string; message: string } | null>(null);
 
   React.useEffect(() => {
     if (isOpen && onMarkAllAsViewed) {
@@ -190,14 +191,17 @@ export function FinalizedContractsModal({
   };
 
   const handleSubmitLateDebit = (contractId: string) => {
-    if (!onAddLateDebit || !debitDesc.trim() || debitBaseAmount <= 0) return;
+    if (!onAddLateDebit || debitBaseAmount <= 0) return;
+    const effectiveDate = debitDate || new Date().toISOString().split('T')[0];
+    const dateBR = new Date(`${effectiveDate}T12:00:00`).toLocaleDateString('pt-BR');
+    const fallbackDesc = debitCategory === 'Multa' ? `Multa de Trânsito (${dateBR})` : `${debitCategory} (${dateBR})`;
     const calcAdminFee = debitCategory === 'Multa' && applyAdminFee ? Number(((debitBaseAmount * adminFeePct) / 100).toFixed(2)) : 0;
     const totalAmount = Number((debitBaseAmount + calcAdminFee).toFixed(2));
     onAddLateDebit(contractId, {
       id: `late-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      date: debitDate || new Date().toISOString().split('T')[0],
+      date: effectiveDate,
       category: debitCategory,
-      description: debitDesc.trim(),
+      description: debitDesc.trim() || fallbackDesc,
       amount: totalAmount,
       adminFeePct: debitCategory === 'Multa' && applyAdminFee ? adminFeePct : undefined,
       adminFeeAmount: calcAdminFee > 0 ? calcAdminFee : undefined,
@@ -207,6 +211,13 @@ export function FinalizedContractsModal({
       attachmentType: debitAttachmentType
     });
     resetDebitForm();
+    setDebitFeedback({
+      contractId,
+      message: `Lançamento (-${formatBRL(totalAmount)}) aplicado! Saldo a devolver recalculado.`
+    });
+    setTimeout(() => {
+      setDebitFeedback((prev) => (prev?.contractId === contractId ? null : prev));
+    }, 5000);
   };
 
   const handleSendPreFinalizedWhatsApp = (contract: FinalizedContract) => {
@@ -668,7 +679,7 @@ export function FinalizedContractsModal({
                                 </div>
 
                                 <div className="sm:col-span-2">
-                                  <label className="text-[10px] text-gray-400 block mb-1">Descrição (Infração, Auto ou Orçamento)</label>
+                                  <label className="text-[10px] text-gray-400 block mb-1">Descrição (Infração, Auto ou Orçamento - Opcional)</label>
                                   <input
                                     type="text"
                                     value={debitDesc}
@@ -722,10 +733,35 @@ export function FinalizedContractsModal({
                                 </div>
                               )}
 
+                              {debitBaseAmount > 0 && s && (() => {
+                                const previewFee = debitCategory === 'Multa' && applyAdminFee
+                                  ? Number(((debitBaseAmount * adminFeePct) / 100).toFixed(2))
+                                  : 0;
+                                const previewTotal = Number((debitBaseAmount + previewFee).toFixed(2));
+                                const previewSaldo = Number(((s.saldoFinal || 0) - previewTotal).toFixed(2));
+                                return (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11px] font-mono">
+                                    <span className="text-rose-300">
+                                      Desconto do Lançamento: <strong>-{formatBRL(previewTotal)}</strong>
+                                    </span>
+                                    <span className={previewSaldo >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
+                                      {previewSaldo >= 0 ? 'Novo Saldo a Devolver:' : 'Novo Saldo Devedor:'} {formatBRL(previewSaldo)}
+                                    </span>
+                                  </div>
+                                );
+                              })()}
+
+                              {debitFeedback?.contractId === contract.id && (
+                                <div className="px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-300 font-semibold flex items-center gap-1.5">
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{debitFeedback.message}</span>
+                                </div>
+                              )}
+
                               <div className="flex justify-end pt-1">
                                 <button
                                   type="button"
-                                  disabled={!debitDesc.trim() || debitBaseAmount <= 0}
+                                  disabled={debitBaseAmount <= 0}
                                   onClick={() => handleSubmitLateDebit(contract.id)}
                                   className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
                                 >
