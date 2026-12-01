@@ -1,9 +1,17 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications, Weekday, Schedule } from '@capacitor/local-notifications';
+import { Vehicle, isWeeklyPaymentPaid, isWeeklyPaymentPreviousContract } from '../types';
+import {
+  getTireCategorySpec,
+  getTireHealthInfo,
+  getVehicleTireReplacementSummary,
+  getVehicleTireRotationStatus,
+} from './tires';
 
-const CHANNEL_ID = 'fleet_notifications';
+const CHANNEL_ID = 'fleet_notifications_v2';
 const PREFS_STORAGE_KEY = 'fleet_notification_preferences';
 const BatteryOptimization = registerPlugin<any>('BatteryOptimization');
+const FleetAlarm = registerPlugin<any>('FleetAlarm');
 
 export type NotificationEventKey =
   | 'maint_overdue'
@@ -26,6 +34,7 @@ export type NotificationEventKey =
   | 'cnh_expiring'
   | 'insurance_expiring'
   | 'tire_wear_alert'
+  | 'tire_rotation_alert'
   | 'sinistro_logged'
   | 'fuel_low_alert'
   | 'document_uploaded'
@@ -87,11 +96,20 @@ export const NOTIFICATION_OPTIONS: NotificationOptionDefinition[] = [
   {
     key: 'tire_wear_alert',
     number: 5,
-    title: 'Alerta de Desgaste ou Troca de Pneus',
-    description: 'Notifica quando um pneu é marcado com status de Atenção ou Troca Necessária.',
+    title: 'Lembrete e Alerta de Troca de Pneus',
+    description: 'Push ativo quando o pneu atinge o limite da sua classificação (Econômico/Intermediário/Premium), TWI crítico ou data de lembrete de troca.',
     category: 'Manutenção e Pneus',
-    sampleTitle: '🛞 Alerta de Pneus: Volkswagen Gol (JKL-3456)',
-    sampleBody: 'Há pneu(s) com status de desgaste crítico ou atenção precisando de avaliação.'
+    sampleTitle: '🛞 Alerta de Troca de Pneus: Volkswagen Gol (JKL-3456)',
+    sampleBody: 'Há pneu(s) próximos ou no limite de troca precisando de substituição.'
+  },
+  {
+    key: 'tire_rotation_alert',
+    number: 27,
+    title: 'Lembrete e Push de Rodízio de Pneus',
+    description: 'Push ativo quando o veículo atinge o KM programado para rodízio ou na data agendada para realizar o rodízio dos pneus.',
+    category: 'Manutenção e Pneus',
+    sampleTitle: '🔄 Rodízio de Pneus Pendente: Fiat Mobi (ABC-1234)',
+    sampleBody: 'O veículo atingiu a quilometragem programada para realizar o rodízio dos pneus.'
   },
   {
     key: 'vistoria_friday',
@@ -314,6 +332,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: Record<NotificationEventKey, bool
   cnh_expiring: true,
   insurance_expiring: true,
   tire_wear_alert: true,
+  tire_rotation_alert: true,
   sinistro_logged: true,
   fuel_low_alert: true,
   document_uploaded: true,
@@ -359,20 +378,24 @@ export function isNotificationEventEnabled(eventKey?: NotificationEventKey): boo
   return prefs[eventKey] !== false;
 }
 
+let channelConfigured = false;
+
 export async function setupNotificationChannel() {
   if (Capacitor.isNativePlatform()) {
+    if (channelConfigured) return;
     try {
       await LocalNotifications.createChannel({
         id: CHANNEL_ID,
         name: 'Alertas e Lembretes da Frota',
-        description: 'Notificações críticas de revisões, cobranças e vistorias',
-        importance: 5, // Importance Level 5 (Max)
-        visibility: 1, // Public (Visible on lock screen)
+        description: 'Notificações críticas de revisões, cobranças, pagamentos e vistorias',
+        importance: 4, // NotificationManager.IMPORTANCE_HIGH
+        visibility: 1, // Notification.VISIBILITY_PUBLIC (Visible on lock screen)
         sound: 'default',
         vibration: true,
         lights: true,
         lightColor: '#34d399'
       });
+      channelConfigured = true;
     } catch (err) {
       console.warn('Erro ao configurar canal de notificação:', err);
     }
@@ -391,14 +414,56 @@ export async function checkBatteryOptimizationExemption(): Promise<boolean> {
   return true;
 }
 
-export async function requestIgnoreBatteryOptimization(): Promise<void> {
+export async function canScheduleExactAlarmsNative(): Promise<boolean> {
   if (Capacitor.isNativePlatform()) {
     try {
-      await BatteryOptimization.requestIgnoreBatteryOptimizations();
-      await BatteryOptimization.requestScheduleExactAlarm();
-    } catch (err) {
-      console.warn('Erro ao solicitar exceção de otimização de bateria:', err);
+      const res = await BatteryOptimization.canScheduleExactAlarms();
+      return res?.canSchedule !== false;
+    } catch {
+      try {
+        const status = await LocalNotifications.checkExactNotificationSetting();
+        return status.exact_alarm === 'granted';
+      } catch {
+        return true;
+      }
     }
+  }
+  return true;
+}
+
+export async function requestIgnoreBatteryOptimization(forcePrompt: boolean = true): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const isIgnoring = await checkBatteryOptimizationExemption();
+    const canExact = await canScheduleExactAlarmsNative();
+
+    if (!forcePrompt) {
+      if (isIgnoring && canExact) return;
+      const alreadyPrompted =
+        typeof window !== 'undefined' &&
+        window.localStorage?.getItem('fleet_bg_perms_prompted_v1') === 'true';
+      if (alreadyPrompted) return;
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem('fleet_bg_perms_prompted_v1', 'true');
+      }
+      // Never stack two system settings activities simultaneously
+      if (!isIgnoring) {
+        await BatteryOptimization.requestIgnoreBatteryOptimizations();
+      } else if (!canExact) {
+        await BatteryOptimization.requestScheduleExactAlarm();
+      }
+      return;
+    }
+
+    if (!isIgnoring) {
+      await BatteryOptimization.requestIgnoreBatteryOptimizations();
+    } else if (!canExact) {
+      await BatteryOptimization.requestScheduleExactAlarm();
+    } else {
+      await BatteryOptimization.requestIgnoreBatteryOptimizations();
+    }
+  } catch (err) {
+    console.warn('Erro ao solicitar exceção de otimização de bateria:', err);
   }
 }
 
@@ -418,32 +483,79 @@ export async function checkNotificationPermission(): Promise<boolean> {
   return false;
 }
 
+let inFlightPermissionRequest: Promise<boolean> | null = null;
+
 export async function requestNotificationPermission(): Promise<boolean> {
-  if (Capacitor.isNativePlatform()) {
-    try {
-      await setupNotificationChannel();
-      const status = await LocalNotifications.requestPermissions();
-      const granted = status.display === 'granted';
-      if (granted) {
-        await requestIgnoreBatteryOptimization();
+  if (inFlightPermissionRequest) {
+    return inFlightPermissionRequest;
+  }
+
+  inFlightPermissionRequest = (async () => {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await setupNotificationChannel();
+        const existing = await LocalNotifications.checkPermissions();
+        let granted = existing.display === 'granted';
+        if (!granted) {
+          const status = await LocalNotifications.requestPermissions();
+          granted = status.display === 'granted';
+        }
+        if (granted) {
+          await requestIgnoreBatteryOptimization(false);
+        }
+        return granted;
+      } catch (err) {
+        console.warn('LocalNotifications.requestPermissions falhou:', err);
+        return false;
       }
-      return granted;
-    } catch (err) {
-      console.warn('LocalNotifications.requestPermissions falhou:', err);
-      return false;
     }
-  }
-  if (typeof window !== 'undefined' && 'Notification' in window) {
-    try {
-      if (Notification.permission === 'granted') return true;
-      const perm = await Notification.requestPermission();
-      return perm === 'granted';
-    } catch (err) {
-      console.warn('Notification.requestPermission falhou:', err);
-      return false;
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      try {
+        if (Notification.permission === 'granted') return true;
+        const perm = await Notification.requestPermission();
+        return perm === 'granted';
+      } catch (err) {
+        console.warn('Notification.requestPermission falhou:', err);
+        return false;
+      }
     }
+    return false;
+  })();
+
+  try {
+    return await inFlightPermissionRequest;
+  } finally {
+    inFlightPermissionRequest = null;
   }
-  return false;
+}
+
+async function showWebNotification(title: string, body?: string): Promise<void> {
+  if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
+    return;
+  }
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) {
+        await reg.showNotification(title, {
+          body: body || '',
+          icon: '/logo.png',
+          badge: '/pwa-192x192.png'
+        });
+        return;
+      }
+    }
+  } catch {
+    // Fallback to Notification constructor below
+  }
+  try {
+    new Notification(title, {
+      body,
+      icon: '/logo.png'
+    });
+  } catch {
+    // Ignore environments where window.Notification constructor is disallowed
+  }
 }
 
 const activeWebScheduledTimers = new Map<number, number>();
@@ -471,13 +583,48 @@ export async function scheduleAppNotification(
     return -1;
   }
 
-  const notificationId = options?.id || Math.floor(Math.random() * 1000000) + 1;
-  const targetDate = options?.at || new Date(Date.now() + 1000);
+  const notificationId = options?.id || Math.floor(Math.random() * 400000) + 10000;
+  const targetDate = options?.at || new Date(Date.now() + 500);
+  const bodyText = options?.body || '';
 
   if (Capacitor.isNativePlatform()) {
-    try {
-      await setupNotificationChannel();
+    await setupNotificationChannel();
+    const delayMs = targetDate.getTime() - Date.now();
+    const isImmediate = !options?.on && !options?.every && (!options?.at || delayMs <= 2000);
 
+    try {
+      if (isImmediate) {
+        await FleetAlarm.showNow({
+          id: notificationId,
+          title,
+          body: bodyText
+        });
+        return notificationId;
+      }
+
+      if (options?.at && !options?.on && !options?.every) {
+        try {
+          await LocalNotifications.cancel({ notifications: [{ id: notificationId }] });
+        } catch {}
+        await FleetAlarm.scheduleBatch({
+          alarms: [
+            {
+              id: notificationId,
+              title,
+              body: bodyText,
+              triggerAtMillis: targetDate.getTime(),
+              repeatType: 'none'
+            }
+          ]
+        });
+        return notificationId;
+      }
+    } catch (nativeErr) {
+      console.warn('FleetAlarm falhou, usando fallback LocalNotifications:', nativeErr);
+    }
+
+    try {
+      const canExact = await canScheduleExactAlarmsNative();
       let schedule: Schedule;
       if (options?.on) {
         schedule = {
@@ -500,7 +647,7 @@ export async function scheduleAppNotification(
         notifications: [
           {
             title,
-            body: options?.body || '',
+            body: bodyText,
             id: notificationId,
             smallIcon: 'ic_stat_icon',
             iconColor: '#34d399',
@@ -508,7 +655,7 @@ export async function scheduleAppNotification(
             channelId: CHANNEL_ID,
             extra: options?.extra,
             foreground: true,
-            isExactNotification: true,
+            isExactNotification: canExact,
             schedule
           }
         ]
@@ -527,17 +674,11 @@ export async function scheduleAppNotification(
 
       const delay = Math.max(0, targetDate.getTime() - Date.now());
       if (delay <= 1000) {
-        new Notification(title, {
-          body: options?.body,
-          icon: '/logo.png'
-        });
+        await showWebNotification(title, bodyText);
       } else if (delay <= 2147483647) {
         const tId = window.setTimeout(() => {
           activeWebScheduledTimers.delete(notificationId);
-          new Notification(title, {
-            body: options?.body,
-            icon: '/logo.png'
-          });
+          showWebNotification(title, bodyText);
         }, delay);
         activeWebScheduledTimers.set(notificationId, tId);
       }
@@ -561,7 +702,7 @@ export async function sendAppNotification(
 ) {
   return scheduleAppNotification(title, {
     ...options,
-    at: new Date(Date.now() + 500)
+    at: new Date(Date.now() + 200)
   });
 }
 
@@ -723,6 +864,9 @@ export function cancelVistoriaReminders(): Promise<void> {
     clearWebVistoriaTimers();
     if (Capacitor.isNativePlatform()) {
       await clearPendingVistoriaNotificationsNative();
+      try {
+        await FleetAlarm.cancelRange({ startId: 888000, endId: 888099 });
+      } catch {}
     }
   });
   return vistoriaScheduleQueue;
@@ -736,38 +880,65 @@ export function scheduleVistoriaReminders(): Promise<void> {
       await clearPendingVistoriaNotificationsNative();
     }
 
-    if (!isNotificationEventEnabled('vistoria_friday')) return;
+    if (!isNotificationEventEnabled('vistoria_friday')) {
+      if (Capacitor.isNativePlatform()) {
+        try {
+          await FleetAlarm.cancelRange({ startId: 888000, endId: 888099 });
+        } catch {}
+      }
+      return;
+    }
 
     if (Capacitor.isNativePlatform()) {
       try {
         await setupNotificationChannel();
-        await LocalNotifications.schedule({
-          notifications: VISTORIA_REMINDER_SLOTS.map((slot) => ({
-            id: slot.id,
-            title: slot.title,
-            body: slot.body,
-            smallIcon: 'ic_stat_icon',
-            iconColor: '#34d399',
-            sound: 'default',
-            channelId: CHANNEL_ID,
-            foreground: true,
-            isExactNotification: true,
-            extra: {
-              slotId: slot.id
-            },
-            schedule: {
-              on: {
-                weekday: (slot.day + 1) as Weekday,
-                hour: slot.hour,
-                minute: slot.minute,
-                second: 0
-              },
-              allowWhileIdle: true
-            }
-          }))
+        const alarms = VISTORIA_REMINDER_SLOTS.map((slot) => ({
+          id: slot.id,
+          title: slot.title,
+          body: slot.body,
+          triggerAtMillis: getNextSlotDate(slot).getTime(),
+          repeatType: 'weekly',
+          dayOfWeek: slot.day + 1,
+          hour: slot.hour,
+          minute: slot.minute
+        }));
+        await FleetAlarm.scheduleBatch({
+          alarms,
+          clearRangeStart: 888000,
+          clearRangeEnd: 888099
         });
       } catch (err) {
-        console.warn('Erro ao agendar lembretes de vistoria:', err);
+        console.warn('FleetAlarm vistoria falhou, usando fallback LocalNotifications:', err);
+        try {
+          const canExact = await canScheduleExactAlarmsNative();
+          await LocalNotifications.schedule({
+            notifications: VISTORIA_REMINDER_SLOTS.map((slot) => ({
+              id: slot.id,
+              title: slot.title,
+              body: slot.body,
+              smallIcon: 'ic_stat_icon',
+              iconColor: '#34d399',
+              sound: 'default',
+              channelId: CHANNEL_ID,
+              foreground: true,
+              isExactNotification: canExact,
+              extra: {
+                slotId: slot.id
+              },
+              schedule: {
+                on: {
+                  weekday: (slot.day + 1) as Weekday,
+                  hour: slot.hour,
+                  minute: slot.minute,
+                  second: 0
+                },
+                allowWhileIdle: true
+              }
+            }))
+          });
+        } catch (fallbackErr) {
+          console.warn('Erro ao agendar lembretes de vistoria:', fallbackErr);
+        }
       }
     } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
       for (const slot of VISTORIA_REMINDER_SLOTS) {
@@ -775,12 +946,7 @@ export function scheduleVistoriaReminders(): Promise<void> {
         const delay = Math.max(0, nextDate.getTime() - Date.now());
         if (delay > 1000 && delay <= 2147483647) {
           const timerId = window.setTimeout(() => {
-            try {
-              new Notification(slot.title, {
-                body: slot.body,
-                icon: '/logo.png'
-              });
-            } catch {}
+            showWebNotification(slot.title, slot.body);
           }, delay);
           activeWebVistoriaTimers.push(timerId);
         }
@@ -798,7 +964,7 @@ export async function scheduleFridayInspectionNotification() {
 function getDeterministicContractNotificationIds(contractId: string): { preAlertId: number; dueAlertId: number } {
   let hash = 0;
   for (let i = 0; i < contractId.length; i++) {
-    hash = (hash * 31 + contractId.charCodeAt(i)) % 400000;
+    hash = (hash * 31 + contractId.charCodeAt(i)) % 50000;
   }
   const base = 700000 + Math.abs(hash) * 2;
   return { preAlertId: base, dueAlertId: base + 1 };
@@ -858,8 +1024,11 @@ export async function schedule30DayQuitationReminder(params: {
 
 export async function cancel30DayQuitationReminder(contractId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
+  const { preAlertId, dueAlertId } = getDeterministicContractNotificationIds(contractId);
   try {
-    const { preAlertId, dueAlertId } = getDeterministicContractNotificationIds(contractId);
+    await FleetAlarm.cancelIds({ ids: [preAlertId, dueAlertId] });
+  } catch {}
+  try {
     await LocalNotifications.cancel({
       notifications: [{ id: preAlertId }, { id: dueAlertId }]
     });
@@ -884,6 +1053,9 @@ export async function cancelCustomReminderNotification(reminderId: string): Prom
     activeWebScheduledTimers.delete(notifId);
   }
   if (Capacitor.isNativePlatform()) {
+    try {
+      await FleetAlarm.cancelIds({ ids: [notifId] });
+    } catch {}
     try {
       await LocalNotifications.cancel({ notifications: [{ id: notifId }] });
     } catch (err) {
@@ -952,10 +1124,16 @@ export async function scheduleMonthEndTollNotification(): Promise<void> {
     activeWebScheduledTimers.delete(TOLL_REMINDER_NOTIFICATION_ID);
   }
 
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await LocalNotifications.cancel({ notifications: [{ id: TOLL_REMINDER_NOTIFICATION_ID }] });
+    } catch {}
+  }
+
   if (!isNotificationEventEnabled('toll_monthly_reminder')) {
     if (Capacitor.isNativePlatform()) {
       try {
-        await LocalNotifications.cancel({ notifications: [{ id: TOLL_REMINDER_NOTIFICATION_ID }] });
+        await FleetAlarm.cancelIds({ ids: [TOLL_REMINDER_NOTIFICATION_ID] });
       } catch (err) {
         console.warn('Erro ao cancelar notificação mensal de pedágio/tag:', err);
       }
@@ -964,10 +1142,33 @@ export async function scheduleMonthEndTollNotification(): Promise<void> {
   }
 
   const targetDate = getNextMonthEndNotificationDate(new Date());
-  await scheduleAppNotification('🛣️ Último Dia do Mês: Cobrar Pedágio / Tag', {
+  const title = '🛣️ Último Dia do Mês: Cobrar Pedágio / Tag';
+  const body = 'Hoje é o último dia do mês! Lembre-se de conferir o extrato e cobrar o pedágio/tag utilizado pelos motoristas da frota.';
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await setupNotificationChannel();
+      await FleetAlarm.scheduleBatch({
+        alarms: [
+          {
+            id: TOLL_REMINDER_NOTIFICATION_ID,
+            title,
+            body,
+            triggerAtMillis: targetDate.getTime(),
+            repeatType: 'monthly_last_day',
+            hour: 9,
+            minute: 0
+          }
+        ]
+      });
+      return;
+    } catch {}
+  }
+
+  await scheduleAppNotification(title, {
     id: TOLL_REMINDER_NOTIFICATION_ID,
     at: targetDate,
-    body: 'Hoje é o último dia do mês! Lembre-se de conferir o extrato e cobrar o pedágio/tag utilizado pelos motoristas da frota.',
+    body,
     eventKey: 'toll_monthly_reminder',
     extra: { type: 'toll_monthly_reminder' }
   });
@@ -996,10 +1197,16 @@ export async function scheduleFirstOfMonthTollNotification(): Promise<void> {
     activeWebScheduledTimers.delete(TOLL_DAY1_REMINDER_NOTIFICATION_ID);
   }
 
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await LocalNotifications.cancel({ notifications: [{ id: TOLL_DAY1_REMINDER_NOTIFICATION_ID }] });
+    } catch {}
+  }
+
   if (!isNotificationEventEnabled('toll_day1_reminder')) {
     if (Capacitor.isNativePlatform()) {
       try {
-        await LocalNotifications.cancel({ notifications: [{ id: TOLL_DAY1_REMINDER_NOTIFICATION_ID }] });
+        await FleetAlarm.cancelIds({ ids: [TOLL_DAY1_REMINDER_NOTIFICATION_ID] });
       } catch (err) {
         console.warn('Erro ao cancelar notificação do dia 01 de pedágio/tag:', err);
       }
@@ -1008,7 +1215,30 @@ export async function scheduleFirstOfMonthTollNotification(): Promise<void> {
   }
 
   const targetDate = getNextFirstOfMonthNotificationDate(new Date());
-  await scheduleAppNotification('🛣️ Dia 01 do Mês: Cobrar Pedágio / Tag', {
+  const title = '🛣️ Dia 01 do Mês: Cobrar Pedágio / Tag';
+  const body = 'Hoje é dia 01! Lembre-se de adicionar o valor do pedágio/tag nos pagamentos e incluir junto à cobrança semanal.';
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await setupNotificationChannel();
+      await FleetAlarm.scheduleBatch({
+        alarms: [
+          {
+            id: TOLL_DAY1_REMINDER_NOTIFICATION_ID,
+            title,
+            body,
+            triggerAtMillis: targetDate.getTime(),
+            repeatType: 'monthly_day1',
+            hour: 9,
+            minute: 0
+          }
+        ]
+      });
+      return;
+    } catch {}
+  }
+
+  await scheduleAppNotification(title, {
     id: TOLL_DAY1_REMINDER_NOTIFICATION_ID,
     at: targetDate,
     on: {
@@ -1017,8 +1247,449 @@ export async function scheduleFirstOfMonthTollNotification(): Promise<void> {
       minute: 0,
       second: 0,
     },
-    body: 'Hoje é dia 01! Lembre-se de adicionar o valor do pedágio/tag nos pagamentos e incluir junto à cobrança semanal.',
+    body,
     eventKey: 'toll_day1_reminder',
     extra: { type: 'toll_day1_reminder' }
   });
 }
+
+function deterministicHashId(key: string, base: number, span: number): number {
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return base + (Math.abs(hash) % span);
+}
+
+function formatLocalIsoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function isRentedDriverName(driver?: string): boolean {
+  if (!driver) return false;
+  const clean = driver.trim().toLowerCase();
+  return clean.length > 0 && clean !== 'não informado' && clean !== 'não definido';
+}
+
+let fleetSyncQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Agenda nativamente no sistema operacional (AlarmManager RTC_WAKEUP) todos os alertas com data futura
+ * (pagamentos 1 dia antes, revisões agendadas, vistorias agendadas, contratos, CNH e seguros)
+ * para que sejam disparados pontualmente mesmo com o aplicativo totalmente fechado.
+ */
+export function syncFleetScheduledNotifications(vehicles: Vehicle[]): Promise<void> {
+  fleetSyncQueue = fleetSyncQueue.then(async () => {
+    const now = Date.now();
+    const minFutureMs = now + 5000;
+    const maxHorizonMs = now + 65 * 24 * 60 * 60 * 1000;
+
+    type NativeAlarmPayload = {
+      id: number;
+      title: string;
+      body: string;
+      triggerAtMillis: number;
+      repeatType: 'none';
+    };
+
+    const paymentAlarms: NativeAlarmPayload[] = [];
+    const dateAlarms: NativeAlarmPayload[] = [];
+    const usedIds = new Set<number>();
+
+    const pushUnique = (list: NativeAlarmPayload[], item: NativeAlarmPayload) => {
+      if (item.triggerAtMillis <= minFutureMs || item.triggerAtMillis > maxHorizonMs) return;
+      if (usedIds.has(item.id)) return;
+      usedIds.add(item.id);
+      list.push(item);
+    };
+
+    const paymentReminderEnabled = isNotificationEventEnabled('payment_reminder');
+    const maintDateEnabled = isNotificationEventEnabled('maint_scheduled_date');
+    const vistoriaDateEnabled = isNotificationEventEnabled('vistoria_scheduled_date');
+    const contractExpiringEnabled = isNotificationEventEnabled('contract_expiring');
+    const cnhExpiringEnabled = isNotificationEventEnabled('cnh_expiring');
+    const insuranceExpiringEnabled = isNotificationEventEnabled('insurance_expiring');
+    const tireRotationEnabled = isNotificationEventEnabled('tire_rotation_alert');
+    const tireWearEnabled = isNotificationEventEnabled('tire_wear_alert');
+
+    for (const v of vehicles) {
+      const label = `${v.brand} (${v.plate})`;
+
+      if (paymentReminderEnabled && isRentedDriverName(v.driver)) {
+        const scheduledPaymentDates = new Set<string>();
+
+        for (const p of v.weeklyPayments || []) {
+          if (!p.date || isWeeklyPaymentPreviousContract(p) || isWeeklyPaymentPaid(p)) continue;
+          const dueLocal = new Date(`${p.date}T09:00:00`);
+          if (Number.isNaN(dueLocal.getTime())) continue;
+          scheduledPaymentDates.add(p.date);
+
+          const reminderDate = new Date(dueLocal);
+          reminderDate.setDate(reminderDate.getDate() - 1);
+          const dueBR = new Date(`${p.date}T12:00:00`).toLocaleDateString('pt-BR');
+          const val = Number(p.amount) || Number(v.valorSemanal) || 0;
+          const valStr = val > 0 ? ` de R$ ${val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : '';
+
+          pushUnique(paymentAlarms, {
+            id: deterministicHashId(`pay:${v.id}:${p.date}`, 600000, 99999),
+            title: `💰 Lembrete de Pagamento Amanhã: ${label}`,
+            body: `Amanhã (${dueBR}) vence o pagamento semanal${valStr} do motorista ${v.driver || 'responsável'}.`,
+            triggerAtMillis: reminderDate.getTime(),
+            repeatType: 'none'
+          });
+        }
+
+        // Garantia extra caso o veículo tenha startDate e ainda não tenha parcelas materializadas próximas
+        if (v.startDate) {
+          const anchor = new Date(`${v.startDate}T09:00:00`);
+          if (!Number.isNaN(anchor.getTime())) {
+            const today0 = new Date();
+            today0.setHours(9, 0, 0, 0);
+            for (let offsetDays = 1; offsetDays <= 21; offsetDays++) {
+              const candidate = new Date(today0);
+              candidate.setDate(candidate.getDate() + offsetDays);
+              const diffFromStart = Math.round((candidate.getTime() - anchor.getTime()) / (1000 * 60 * 60 * 24));
+              if (diffFromStart <= 0 || diffFromStart % 7 !== 0) continue;
+              const iso = formatLocalIsoDate(candidate);
+              if (scheduledPaymentDates.has(iso)) continue;
+              const alreadyPaidOnDate = (v.weeklyPayments || []).some(
+                (p) => p.date === iso && isWeeklyPaymentPaid(p)
+              );
+              if (alreadyPaidOnDate) continue;
+
+              const reminderDate = new Date(candidate);
+              reminderDate.setDate(reminderDate.getDate() - 1);
+              const dueBR = candidate.toLocaleDateString('pt-BR');
+              const val = Number(v.valorSemanal) || 0;
+              const valStr = val > 0 ? ` de R$ ${val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : '';
+
+              pushUnique(paymentAlarms, {
+                id: deterministicHashId(`pay:${v.id}:${iso}`, 600000, 99999),
+                title: `💰 Lembrete de Pagamento Amanhã: ${label}`,
+                body: `Amanhã (${dueBR}) vence o pagamento semanal${valStr} do motorista ${v.driver || 'responsável'}.`,
+                triggerAtMillis: reminderDate.getTime(),
+                repeatType: 'none'
+              });
+            }
+          }
+        }
+      }
+
+      if (maintDateEnabled && v.preventiveMaintDate) {
+        const dt = new Date(`${v.preventiveMaintDate}T09:00:00`);
+        if (!Number.isNaN(dt.getTime())) {
+          pushUnique(dateAlarms, {
+            id: deterministicHashId(`maint:${v.id}:${v.preventiveMaintDate}`, 500000, 99999),
+            title: `🔧 Revisão Programada para Hoje: ${label}`,
+            body: `A manutenção preventiva do veículo ${v.brand} ${v.model} está agendada para hoje.`,
+            triggerAtMillis: dt.getTime(),
+            repeatType: 'none'
+          });
+        }
+      }
+
+      if (vistoriaDateEnabled && v.nextVistoriaDate) {
+        const dt = new Date(`${v.nextVistoriaDate}T09:00:00`);
+        if (!Number.isNaN(dt.getTime())) {
+          pushUnique(dateAlarms, {
+            id: deterministicHashId(`vist:${v.id}:${v.nextVistoriaDate}`, 500000, 99999),
+            title: `📅 Vistoria Agendada para Hoje: ${label}`,
+            body: `Há uma vistoria programada hoje para o motorista ${v.driver || 'responsável'}.`,
+            triggerAtMillis: dt.getTime(),
+            repeatType: 'none'
+          });
+        }
+      }
+
+      if (contractExpiringEnabled && v.endDate && isRentedDriverName(v.driver)) {
+        const endDt = new Date(`${v.endDate}T09:00:00`);
+        if (!Number.isNaN(endDt.getTime())) {
+          for (const daysBefore of [7, 1, 0]) {
+            const alertDt = new Date(endDt);
+            alertDt.setDate(alertDt.getDate() - daysBefore);
+            pushUnique(dateAlarms, {
+              id: deterministicHashId(`contract:${v.id}:${v.endDate}:${daysBefore}`, 500000, 99999),
+              title: `⏳ Contrato Vencendo: ${label}`,
+              body:
+                daysBefore === 0
+                  ? `O contrato do motorista ${v.driver || ''} vence hoje!`
+                  : `O contrato do motorista ${v.driver || ''} vence em ${daysBefore} dia(s).`,
+              triggerAtMillis: alertDt.getTime(),
+              repeatType: 'none'
+            });
+          }
+        }
+      }
+
+      if (cnhExpiringEnabled && v.driverCnhExpiration) {
+        const cnhDt = new Date(`${v.driverCnhExpiration}T09:00:00`);
+        if (!Number.isNaN(cnhDt.getTime())) {
+          for (const daysBefore of [15, 3, 0]) {
+            const alertDt = new Date(cnhDt);
+            alertDt.setDate(alertDt.getDate() - daysBefore);
+            pushUnique(dateAlarms, {
+              id: deterministicHashId(`cnh:${v.id}:${v.driverCnhExpiration}:${daysBefore}`, 500000, 99999),
+              title: `🪪 Alerta de CNH: ${v.driver || v.plate}`,
+              body:
+                daysBefore === 0
+                  ? `A CNH do motorista do veículo ${label} vence hoje!`
+                  : `A CNH do motorista do veículo ${label} vence em ${daysBefore} dia(s).`,
+              triggerAtMillis: alertDt.getTime(),
+              repeatType: 'none'
+            });
+          }
+        }
+      }
+
+      const insDateStr = v.insuranceExpirationDate || v.seguroVencimento;
+      if (insuranceExpiringEnabled && insDateStr) {
+        const insDt = new Date(`${insDateStr}T09:00:00`);
+        if (!Number.isNaN(insDt.getTime())) {
+          for (const daysBefore of [15, 3, 0]) {
+            const alertDt = new Date(insDt);
+            alertDt.setDate(alertDt.getDate() - daysBefore);
+            pushUnique(dateAlarms, {
+              id: deterministicHashId(`ins:${v.id}:${insDateStr}:${daysBefore}`, 500000, 99999),
+              title: `🛡️ Alerta de Seguro: ${label}`,
+              body:
+                daysBefore === 0
+                  ? `O seguro do veículo ${label} vence HOJE! Providencie a renovação da apólice.`
+                  : `O seguro do veículo ${label} vence em ${daysBefore} dia(s). Lembre-se de renovar a apólice.`,
+              triggerAtMillis: alertDt.getTime(),
+              repeatType: 'none'
+            });
+          }
+        }
+      }
+
+      if (v.tireRemindersPushEnabled !== false) {
+        if (tireRotationEnabled && v.tireRotationNextDate) {
+          const rotDt = new Date(`${v.tireRotationNextDate}T09:00:00`);
+          if (!Number.isNaN(rotDt.getTime())) {
+            const kmTargetNote = v.tireRotationNextKm
+              ? ` (meta: ${v.tireRotationNextKm.toLocaleString('pt-BR')} KM)`
+              : '';
+            for (const daysBefore of [1, 0]) {
+              const alertDt = new Date(rotDt);
+              alertDt.setDate(alertDt.getDate() - daysBefore);
+              pushUnique(dateAlarms, {
+                id: deterministicHashId(`tirerot:${v.id}:${v.tireRotationNextDate}:${daysBefore}`, 500000, 99999),
+                title: `🔄 Rodízio de Pneus Programado: ${label}`,
+                body:
+                  daysBefore === 0
+                    ? `Hoje é o dia agendado para realizar o rodízio dos pneus do veículo ${label}${kmTargetNote}.`
+                    : `Amanhã está agendado o rodízio dos pneus do veículo ${label}${kmTargetNote}.`,
+                triggerAtMillis: alertDt.getTime(),
+                repeatType: 'none'
+              });
+            }
+          }
+        }
+
+        if (tireWearEnabled && v.tireReplacementReminderDate) {
+          const repDt = new Date(`${v.tireReplacementReminderDate}T09:00:00`);
+          if (!Number.isNaN(repDt.getTime())) {
+            for (const daysBefore of [3, 0]) {
+              const alertDt = new Date(repDt);
+              alertDt.setDate(alertDt.getDate() - daysBefore);
+              pushUnique(dateAlarms, {
+                id: deterministicHashId(`tirerep:${v.id}:${v.tireReplacementReminderDate}:${daysBefore}`, 500000, 99999),
+                title: `🛞 Lembrete de Troca de Pneus: ${label}`,
+                body:
+                  daysBefore === 0
+                    ? `Hoje é a data programada para avaliar/trocar os pneus do veículo ${label}.`
+                    : `Faltam ${daysBefore} dia(s) para o lembrete de troca dos pneus do veículo ${label}.`,
+                triggerAtMillis: alertDt.getTime(),
+                repeatType: 'none'
+              });
+            }
+          }
+        }
+
+        if (tireWearEnabled && Array.isArray(v.tires)) {
+          for (const tire of v.tires) {
+            if (!tire.replacementReminderDate) continue;
+            const tDt = new Date(`${tire.replacementReminderDate}T09:00:00`);
+            if (Number.isNaN(tDt.getTime())) continue;
+            const spec = getTireCategorySpec(tire);
+            for (const daysBefore of [3, 0]) {
+              const alertDt = new Date(tDt);
+              alertDt.setDate(alertDt.getDate() - daysBefore);
+              pushUnique(dateAlarms, {
+                id: deterministicHashId(`tirerep:${v.id}:${tire.position}:${tire.replacementReminderDate}:${daysBefore}`, 500000, 99999),
+                title: `🛞 Troca de Pneu (${tire.position}): ${label}`,
+                body:
+                  daysBefore === 0
+                    ? `Hoje vence o lembrete de troca do pneu ${tire.brand} (${spec.shortLabel}) na posição ${tire.position}.`
+                    : `Faltam ${daysBefore} dia(s) para o lembrete de troca do pneu ${tire.brand} (${spec.shortLabel}) em ${tire.position}.`,
+                triggerAtMillis: alertDt.getTime(),
+                repeatType: 'none'
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await setupNotificationChannel();
+        await FleetAlarm.scheduleBatch({
+          alarms: paymentAlarms,
+          clearRangeStart: 600000,
+          clearRangeEnd: 699999
+        });
+        await FleetAlarm.scheduleBatch({
+          alarms: dateAlarms,
+          clearRangeStart: 500000,
+          clearRangeEnd: 599999
+        });
+      } catch (err) {
+        console.warn('Erro ao sincronizar agendamentos nativos da frota:', err);
+      }
+    } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      for (const [id, timerId] of activeWebScheduledTimers.entries()) {
+        if (id >= 500000 && id <= 699999) {
+          window.clearTimeout(timerId);
+          activeWebScheduledTimers.delete(id);
+        }
+      }
+      for (const item of [...paymentAlarms, ...dateAlarms]) {
+        const delay = item.triggerAtMillis - Date.now();
+        if (delay > 1000 && delay <= 2147483647) {
+          const timerId = window.setTimeout(() => {
+            activeWebScheduledTimers.delete(item.id);
+            showWebNotification(item.title, item.body);
+          }, delay);
+          activeWebScheduledTimers.set(item.id, timerId);
+        }
+      }
+    }
+  });
+
+  return fleetSyncQueue;
+}
+
+export async function checkAndNotifyVehicleTireUpdate(
+  prevVehicle: Vehicle | undefined,
+  nextVehicle: Vehicle
+): Promise<void> {
+  if (nextVehicle.tireRemindersPushEnabled === false) return;
+
+  const label = `${nextVehicle.brand} (${nextVehicle.plate})`;
+  const prevRot = prevVehicle ? getVehicleTireRotationStatus(prevVehicle) : null;
+  const nextRot = getVehicleTireRotationStatus(nextVehicle);
+
+  const rotationTriggeredNow =
+    (nextRot.needsRotation && (!prevRot || !prevRot.needsRotation || nextRot.nextDate !== prevRot.nextDate || nextRot.nextKm !== prevRot.nextKm)) ||
+    (nextRot.isNearRotation && (!prevRot || (!prevRot.isNearRotation && !prevRot.needsRotation)));
+
+  if (rotationTriggeredNow) {
+    const kmInfo =
+      nextRot.kmRemaining !== null
+        ? nextRot.kmRemaining <= 0
+          ? `KM vencido há ${Math.abs(nextRot.kmRemaining).toLocaleString('pt-BR')} km`
+          : `Faltam ${nextRot.kmRemaining.toLocaleString('pt-BR')} km`
+        : '';
+    const dateInfo =
+      nextRot.nextDate
+        ? `Data: ${new Date(`${nextRot.nextDate}T12:00:00`).toLocaleDateString('pt-BR')}`
+        : '';
+    const detail = [kmInfo, dateInfo].filter(Boolean).join(' • ');
+    await sendAppNotification(
+      nextRot.needsRotation
+        ? `🔄 Rodízio de Pneus Pendente: ${label}`
+        : `🔄 Rodízio de Pneus Próximo: ${label}`,
+      {
+        body: detail
+          ? `Realizar rodízio dos pneus de ${label} (${detail}).`
+          : `Veículo ${label} precisa realizar rodízio dos pneus.`,
+        eventKey: 'tire_rotation_alert',
+      }
+    );
+  }
+
+  const prevRep = prevVehicle ? getVehicleTireReplacementSummary(prevVehicle) : null;
+  const nextRep = getVehicleTireReplacementSummary(nextVehicle);
+
+  const replacementTriggeredNow =
+    (nextRep.needsReplacement && (!prevRep || !prevRep.needsReplacement || nextVehicle.tireReplacementReminderDate !== prevVehicle?.tireReplacementReminderDate)) ||
+    (nextRep.isNearReplacement && (!prevRep || (!prevRep.isNearReplacement && !prevRep.needsReplacement)));
+
+  if (replacementTriggeredNow) {
+    const replaceDetails = (nextVehicle.tires || [])
+      .map((t) => ({
+        tire: t,
+        info: getTireHealthInfo(t, nextVehicle.currentKm || 0, nextRot.intervalKm, nextVehicle.tireRotationLastKm),
+      }))
+      .filter(({ info }) => info.needsReplacement || info.isWarning);
+
+    const summaryText = replaceDetails.length > 0
+      ? replaceDetails
+          .slice(0, 2)
+          .map(({ tire, info }) => `${tire.position} (${info.categorySpec.shortLabel}: ${info.drivenKm.toLocaleString('pt-BR')}/${info.expectedLifeKm.toLocaleString('pt-BR')} km)`)
+          .join('; ')
+      : `Lembrete de troca programado para ${label}.`;
+
+    await sendAppNotification(
+      nextRep.needsReplacement
+        ? `🛞 Troca de Pneus Necessária: ${label}`
+        : `⚠️ Atenção: Troca de Pneus Próxima: ${label}`,
+      {
+        body: summaryText,
+        eventKey: 'tire_wear_alert',
+      }
+    );
+  }
+}
+
+export async function checkDailyFleetTireNotifications(vehicles: Vehicle[]): Promise<void> {
+  for (const v of vehicles) {
+    if (v.tireRemindersPushEnabled === false) continue;
+    const label = `${v.brand} (${v.plate})`;
+
+    const rot = getVehicleTireRotationStatus(v);
+    if (rot.needsRotation || rot.isNearRotation) {
+      const kmInfo =
+        rot.kmRemaining !== null
+          ? rot.kmRemaining <= 0
+            ? `ultrapassou em ${Math.abs(rot.kmRemaining).toLocaleString('pt-BR')} km`
+            : `faltam ${rot.kmRemaining.toLocaleString('pt-BR')} km`
+          : '';
+      await sendAppNotification(
+        rot.needsRotation
+          ? `🔄 Rodízio de Pneus Pendente: ${label}`
+          : `🔄 Lembrete de Rodízio de Pneus: ${label}`,
+        {
+          body: kmInfo
+            ? `Rodízio dos pneus de ${label}: ${kmInfo}.`
+            : `Está na data programada para realizar o rodízio dos pneus de ${label}.`,
+          eventKey: 'tire_rotation_alert',
+        }
+      );
+    }
+
+    const rep = getVehicleTireReplacementSummary(v);
+    if (rep.needsReplacement || rep.isNearReplacement) {
+      await sendAppNotification(
+        rep.needsReplacement
+          ? `🛞 Alerta de Troca de Pneus: ${label}`
+          : `⚠️ Lembrete de Troca de Pneus: ${label}`,
+        {
+          body:
+            rep.replaceCount > 0
+              ? `${rep.replaceCount} pneu(s) atingiram o limite de troca neste veículo.`
+              : rep.warningCount > 0
+              ? `${rep.warningCount} pneu(s) com desgaste em atenção/meia-vida.`
+              : `Data de lembrete de troca de pneus atingida para ${label}.`,
+          eventKey: 'tire_wear_alert',
+        }
+      );
+    }
+  }
+}
+

@@ -18,11 +18,12 @@ export const CORE_TO_TEMPLATE_KEY: Record<CoreWhatsAppTemplateCategory, WhatsApp
 };
 
 const WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY = 'fleet_whatsapp_templates_toll_v2';
+const WHATSAPP_TEMPLATES_ATRASO_NOTICE_KEY = 'fleet_whatsapp_templates_atraso_notice_v1';
 
 export const DEFAULT_WHATSAPP_TEMPLATES: Record<WhatsAppTemplateKey, string> = {
   lembrete: `Olá, *{motorista}*! Tudo bem? 😊\n\nPassando para lembrar do pagamento semanal referente ao veículo *{veiculo}* ({placa}).\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n💰 *Valor Total:* R$ {valor}\n📅 *Vencimento:* {vencimento}\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Pagamento semanal com pedágio/tag incluso quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nEnvie o comprovante de pagamento pelo link:\n🔗 {link_comprovante}\n\nAbraços!`,
   hoje: `Olá, *{motorista}*! Tudo bem?\n\nLembrete: *Hoje* é o dia do pagamento semanal referente ao veículo *{veiculo}* ({placa}).\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n💰 *Valor Total:* R$ {valor}\n🗓️ *Vencimento:* Hoje ({vencimento})\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Pagamento semanal com pedágio/tag incluso quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nEnvie o comprovante pelo link:\n🔗 {link_comprovante}\n\nAgradeço a parceria! 👍`,
-  atrasado: `Olá, *{motorista}*.\n\nIdentificamos que o pagamento semanal referente ao veículo *{veiculo}* ({placa}) com vencimento em *{vencimento}* consta em *atraso*.\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n⚠️ *Valor Total em aberto:* R$ {valor}\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Valor inclui pedágio/tag quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nRegularize e envie o comprovante pelo link:\n🔗 {link_comprovante}\n\nFicamos no aguardo. Obrigado!`,
+  atrasado: `Olá, *{motorista}*.\n\nIdentificamos que o pagamento semanal referente ao veículo *{veiculo}* ({placa}) com vencimento em *{vencimento}* consta em *atraso*.\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n⚠️ *Valor Total em aberto:* R$ {valor}\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Valor inclui pedágio/tag quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nRegularize e envie o comprovante pelo link:\n🔗 {link_comprovante}\n\nFicamos no aguardo. Obrigado!\n\n*Evite multas por Atrasos mantenha-se em dia*`,
   atrasado_com_juros: `Olá, *{motorista}*.\n\nIdentificamos que o pagamento semanal do veículo *{veiculo}* ({placa}) está em *atraso*.\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n⚠️ *Valor original (c/ Pedágio):* R$ {valor}\n➕ *Juros/Multa:* R$ {juros}\n💰 *Total com Juros:* R$ {total_com_juros}\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Valor inclui pedágio/tag quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nRegularize e envie o comprovante pelo link:\n🔗 {link_comprovante}\n\nFicamos no aguardo. Obrigado!`,
   bloqueado: `🚨 *AVISO DE BLOQUEIO DO VEÍCULO* 🚨\n\nOlá, *{motorista}*!\n\nInformamos que devido à inadimplência e falta de pagamento do aluguel semanal referente ao veículo *{veiculo}* ({placa}), o sistema realizou o *bloqueio remoto* do veículo por falta de pagamento.\n\n⚠️ *Valor em aberto:* R$ {valor}\n🗓️ *Vencimento original:* {vencimento}\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nPara efetuar a regularização e solicitar o desbloqueio, envie o comprovante de pagamento pelo link:\n🔗 {link_comprovante}\n\nAssim que o pagamento for confirmado, o acesso será liberado. Evite medidas contratuais adicionais.`,
   renovacao: `Olá, *{motorista}*! Tudo bem? 🔄\n\nO período atual do seu contrato de locação do veículo *{veiculo}* (Placa: *{placa}*) está próximo da data de *renovação* (*{vencimento}*).\n\n💵 *Valor semanal vigente:* R$ {valor}\n\nPor favor, confirme se deseja seguir com a renovação do contrato para mantermos tudo regularizado!\n\nQualquer dúvida estou à disposição. 🤝`,
@@ -104,6 +105,17 @@ export function getAllWhatsAppTemplates(): Record<WhatsAppTemplateKey, string> {
     localStorage.setItem(WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY, '1');
   }
 
+  // One-time addition of "*Evite multas por Atrasos mantenha-se em dia*" to existing saved simple overdue templates
+  if (localStorage.getItem(WHATSAPP_TEMPLATES_ATRASO_NOTICE_KEY) !== '1') {
+    const atrasadoVal = result.atrasado || '';
+    if (!atrasadoVal.toLowerCase().includes('evite multas por atrasos')) {
+      result.atrasado = `${atrasadoVal.trimEnd()}\n\n*Evite multas por Atrasos mantenha-se em dia*`;
+      localStorage.setItem(WHATSAPP_TEMPLATES_STORAGE_KEY, JSON.stringify(result));
+      localStorage.setItem('fleet_payment_msg_atrasado', result.atrasado);
+    }
+    localStorage.setItem(WHATSAPP_TEMPLATES_ATRASO_NOTICE_KEY, '1');
+  }
+
   return result;
 }
 
@@ -118,6 +130,9 @@ export function saveWhatsAppTemplate(key: WhatsAppTemplateKey, text: string): vo
   localStorage.setItem(WHATSAPP_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
   localStorage.setItem(`fleet_payment_msg_${key}`, text);
   localStorage.setItem(WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY, '1');
+  if (key === 'atrasado') {
+    localStorage.setItem(WHATSAPP_TEMPLATES_ATRASO_NOTICE_KEY, '1');
+  }
 }
 
 export function saveAllWhatsAppTemplates(templates: Partial<Record<WhatsAppTemplateKey, string>>): void {
@@ -129,6 +144,7 @@ export function saveAllWhatsAppTemplates(templates: Partial<Record<WhatsAppTempl
     localStorage.setItem(`fleet_payment_msg_${k}`, next[k]);
   });
   localStorage.setItem(WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY, '1');
+  localStorage.setItem(WHATSAPP_TEMPLATES_ATRASO_NOTICE_KEY, '1');
 }
 
 export function resetWhatsAppTemplate(key: WhatsAppTemplateKey): string {

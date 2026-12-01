@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Gauge, X, CheckCircle2, Wrench, Save } from 'lucide-react';
 import { Vehicle } from '../types';
-import { sendAppNotification } from '../utils/notifications';
+import { sendAppNotification, checkAndNotifyVehicleTireUpdate } from '../utils/notifications';
 
 interface BatchOdometerModalProps {
   isOpen: boolean;
@@ -50,12 +50,18 @@ export function BatchOdometerModal({
         });
       }
 
-      return {
+      const updatedVehicle: Vehicle = {
         ...v,
         currentKm: newCurKm,
         preventiveMaintCurrentKm: newCurKm,
         preventiveMaintNextKm: newNextKm > 0 ? newNextKm : v.preventiveMaintNextKm
       };
+
+      if (newCurKm !== (v.currentKm || 0)) {
+        checkAndNotifyVehicleTireUpdate(v, updatedVehicle);
+      }
+
+      return updatedVehicle;
     });
 
     onBatchUpdateVehicles(updatedList);

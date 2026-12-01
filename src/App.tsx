@@ -48,7 +48,7 @@ import { RegisterDriverModal } from './components/RegisterDriverModal';
 import { ContractEditorModal } from './components/ContractEditorModal';
 import { generateVehiclePDF, generateVistoriaPDF, generateExecutiveMonthlyPDF, generateTermoEncerramentoPDF, generateTermoQuitacaoPDF } from './utils/pdfGenerator';
 import { getSavedContractClauses, saveContractClauses, getFullContractTextTemplate, saveFullContractTextTemplate } from './utils/contractClauses';
-import { sendAppNotification, requestNotificationPermission, scheduleVistoriaReminders, cancelVistoriaReminders, VISTORIA_REMINDER_SLOTS, isNotificationEventEnabled, schedule30DayQuitationReminder, cancel30DayQuitationReminder, scheduleCustomReminderNotification, cancelCustomReminderNotification, isLastDayOfMonth, scheduleMonthEndTollNotification, isFirstDayOfMonth, scheduleFirstOfMonthTollNotification } from './utils/notifications';
+import { sendAppNotification, requestNotificationPermission, scheduleVistoriaReminders, cancelVistoriaReminders, VISTORIA_REMINDER_SLOTS, isNotificationEventEnabled, schedule30DayQuitationReminder, cancel30DayQuitationReminder, scheduleCustomReminderNotification, cancelCustomReminderNotification, isLastDayOfMonth, scheduleMonthEndTollNotification, isFirstDayOfMonth, scheduleFirstOfMonthTollNotification, syncFleetScheduledNotifications, checkAndNotifyVehicleTireUpdate, checkDailyFleetTireNotifications } from './utils/notifications';
 import { generateMonthlyPaymentsForVehicle, resolveVehiclePaymentDayOfWeek, syncVehiclePaymentsOnCadastroChange } from './utils/paymentSchedule';
 import { archivePreviousDriverIfChanged, createDriverHistorySnapshot, getTodayIsoLocal, sanitizeVehicleFinesFromPreviousContracts, doesFineBelongToDriver } from './utils/driverHistory';
 import { buildContactFromVehicle, isActiveContractVehicle, syncDriverToDevicePhonebook, upsertContactInList } from './utils/agendaSync';
@@ -560,11 +560,46 @@ export default function App() {
   }, [selectedMonth, selectedYear, vehicles]);
 
 
+  const fleetScheduleSignature = useMemo(() => {
+    return vehicles
+      .map((v) => {
+        const unpaidDates = (v.weeklyPayments || [])
+          .filter((p) => !isWeeklyPaymentPaid(p))
+          .map((p) => `${p.date}:${p.amount}`)
+          .slice(0, 12)
+          .join(',');
+        return [
+          v.id,
+          v.driver || '',
+          v.startDate || '',
+          v.endDate || '',
+          v.valorSemanal || 0,
+          v.preventiveMaintDate || '',
+          v.nextVistoriaDate || '',
+          v.driverCnhExpiration || '',
+          v.insuranceExpirationDate || v.seguroVencimento || '',
+          v.tireRotationNextDate || '',
+          v.tireReplacementReminderDate || '',
+          String(v.tireRemindersPushEnabled !== false),
+          (v.tires || []).map((t) => t.replacementReminderDate || '').join(','),
+          unpaidDates
+        ].join('|');
+      })
+      .join(';;');
+  }, [vehicles]);
+
+  React.useEffect(() => {
+    requestNotificationPermission().then((granted) => {
+      if (!granted) return;
+      syncFleetScheduledNotifications(vehicles);
+    });
+  }, [fleetScheduleSignature]);
+
   React.useEffect(() => {
     requestNotificationPermission().then((granted) => {
       if (!granted) return;
 
-      const todayDateStr = new Date().toISOString().split('T')[0];
+      const todayDateStr = getTodayIsoLocal();
 
       // 2. Check Daily Scheduled & Alert Conditions on Startup
       const lastMaintCheck = localStorage.getItem('fleet_last_maint_check');
@@ -596,16 +631,16 @@ export default function App() {
             }
           }
 
-          // #3 Scheduled Maintenance Date
-          if (v.preventiveMaintDate === todayDateStr) {
+          // #3 Scheduled Maintenance Date (catch-up caso já tenha passado das 09h)
+          if (v.preventiveMaintDate === todayDateStr && new Date().getHours() >= 9) {
             sendAppNotification(`🔧 Revisão Programada para Hoje: ${v.brand} (${v.plate})`, {
               body: `A manutenção preventiva do veículo ${v.brand} ${v.model} está agendada para hoje.`,
               eventKey: 'maint_scheduled_date',
             });
           }
 
-          // #7 Scheduled Vistoria Date
-          if (v.nextVistoriaDate === todayDateStr) {
+          // #7 Scheduled Vistoria Date (catch-up caso já tenha passado das 09h)
+          if (v.nextVistoriaDate === todayDateStr && new Date().getHours() >= 9) {
             sendAppNotification(`📅 Vistoria Agendada para Hoje: ${v.brand} (${v.plate})`, {
               body: `Lembrete: Há uma vistoria programada hoje para o motorista ${v.driver || 'responsável'}.`,
               eventKey: 'vistoria_scheduled_date',
@@ -644,23 +679,22 @@ export default function App() {
             }
           }
 
-          // #10 Lembrete de Pagamento de Aluguel - Exatamente 1 DIA ANTES do Vencimento
+          // #10 Lembrete de Pagamento de Aluguel - Exatamente 1 DIA ANTES do Vencimento (catch-up após 09h)
           const tomorrowDate = new Date();
           tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-          const tomorrowDateStr = tomorrowDate.toISOString().split('T')[0];
+          const tomorrowDateStr = `${tomorrowDate.getFullYear()}-${String(tomorrowDate.getMonth() + 1).padStart(2, '0')}-${String(tomorrowDate.getDate()).padStart(2, '0')}`;
 
-          // Verifica se há pagamento agendado para amanhã (1 dia antes) e ainda não foi pago
           const paymentTomorrow = (v.weeklyPayments || []).find((p) => p.date === tomorrowDateStr);
           const isTomorrowAlreadyPaid = paymentTomorrow ? isWeeklyPaymentPaid(paymentTomorrow) : false;
           const isRented = Boolean(v.driver && v.driver.trim() && v.driver.toLowerCase() !== 'não informado' && v.driver.toLowerCase() !== 'não definido');
 
-          if ((paymentTomorrow && !isTomorrowAlreadyPaid) || (!isTomorrowAlreadyPaid && isRented && v.startDate && (() => {
+          if (new Date().getHours() >= 9 && ((paymentTomorrow && !isTomorrowAlreadyPaid) || (!isTomorrowAlreadyPaid && isRented && v.startDate && (() => {
             const startMs = new Date(v.startDate + 'T12:00:00').getTime();
             const tomorrowMs = new Date(tomorrowDateStr + 'T12:00:00').getTime();
             if (tomorrowMs < startMs) return false;
             const diffDays = Math.round((tomorrowMs - startMs) / (1000 * 60 * 60 * 24));
             return diffDays % 7 === 0;
-          })())) {
+          })()))) {
             const val = paymentTomorrow?.amount || v.valorSemanal || 0;
             const valStr = val > 0 ? ` de R$ ${val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : '';
             sendAppNotification(`💰 Lembrete de Pagamento Amanhã: ${v.brand} (${v.plate})`, {
@@ -687,14 +721,16 @@ export default function App() {
             }
           }
         });
+        checkDailyFleetTireNotifications(vehicles);
       }
 
-      // Agendamento automático e disparo no último dia do mês e todo dia 01 para cobrança de pedágio/tag
+      // Agendamento automático e catch-up após 09h no último dia do mês e todo dia 01 para cobrança de pedágio/tag
       scheduleMonthEndTollNotification();
       scheduleFirstOfMonthTollNotification();
       const nowLocal = new Date();
       const monthKeyLocal = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}`;
       if (
+        nowLocal.getHours() >= 9 &&
         isLastDayOfMonth(nowLocal) &&
         isNotificationEventEnabled('toll_monthly_reminder') &&
         localStorage.getItem('fleet_toll_reminder_notified_month') !== monthKeyLocal &&
@@ -709,6 +745,7 @@ export default function App() {
         });
       }
       if (
+        nowLocal.getHours() >= 9 &&
         isFirstDayOfMonth(nowLocal) &&
         isNotificationEventEnabled('toll_day1_reminder') &&
         localStorage.getItem('fleet_toll_day1_notified_month') !== monthKeyLocal &&
@@ -1873,6 +1910,13 @@ export default function App() {
       ...nextVehicle,
       tires: mergedTires,
       tireSize: resolvedTireSize,
+      tireRotationIntervalKm: nextVehicle.tireRotationIntervalKm ?? prevVehicle.tireRotationIntervalKm,
+      tireRotationLastKm: nextVehicle.tireRotationLastKm ?? prevVehicle.tireRotationLastKm,
+      tireRotationLastDate: nextVehicle.tireRotationLastDate ?? prevVehicle.tireRotationLastDate,
+      tireRotationNextKm: nextVehicle.tireRotationNextKm ?? prevVehicle.tireRotationNextKm,
+      tireRotationNextDate: nextVehicle.tireRotationNextDate ?? prevVehicle.tireRotationNextDate,
+      tireReplacementReminderDate: nextVehicle.tireReplacementReminderDate ?? prevVehicle.tireReplacementReminderDate,
+      tireRemindersPushEnabled: nextVehicle.tireRemindersPushEnabled ?? prevVehicle.tireRemindersPushEnabled,
     };
   };
 
@@ -1945,15 +1989,8 @@ export default function App() {
           eventKey: 'caucao_updated',
         });
       }
-      // #5 Tire Wear Alert
-      const hasBadTireNow = (vehicle.tires || []).some((t) => t.status === 'Warning' || t.status === 'Replace');
-      const hadBadTireBefore = (prevVehicle.tires || []).some((t) => t.status === 'Warning' || t.status === 'Replace');
-      if (hasBadTireNow && !hadBadTireBefore) {
-        sendAppNotification(`🛞 Alerta de Pneus: ${vehicle.brand} (${vehicle.plate})`, {
-          body: `Há pneu(s) com status de atenção ou troca necessária neste veículo.`,
-          eventKey: 'tire_wear_alert',
-        });
-      }
+      // #5 & #27 Tire Rotation & Replacement Push Alerts
+      checkAndNotifyVehicleTireUpdate(prevVehicle, vehicle);
       // #18 Low Fuel Alert
       if (vehicle.fuelLevel <= 1 && prevVehicle.fuelLevel > 1) {
         sendAppNotification(`⛽ Combustível na Reserva: ${vehicle.brand} (${vehicle.plate})`, {
@@ -2040,11 +2077,13 @@ export default function App() {
     setVehicles((prevVehicles) =>
       prevVehicles.map((v) => {
         if (v.id === log.vehicleId) {
-          return {
+          const nextV: Vehicle = {
             ...v,
             currentKm: Math.max(v.currentKm, log.km),
             fuelLevel: 8, // Tank filled! (8/8 oitavos)
           };
+          checkAndNotifyVehicleTireUpdate(v, nextV);
+          return nextV;
         }
         return v;
       })
@@ -2065,13 +2104,15 @@ export default function App() {
           if (v.id === log.vehicleId) {
             const newKm = log.currentKm && log.currentKm > 0 ? Math.max(v.currentKm || 0, log.currentKm || 0) : v.currentKm;
             const interval = v.preventiveMaintIntervalKm || 10000;
-            return {
+            const nextV: Vehicle = {
               ...v,
               currentKm: newKm,
               preventiveMaintCurrentKm: newKm,
               preventiveMaintNextKm: log.currentKm && log.currentKm > 0 ? (log.nextKm ? log.nextKm : (newKm + interval)) : v.preventiveMaintNextKm,
               ...(log.tireSize?.trim() ? { tireSize: log.tireSize.trim() } : {})
             };
+            checkAndNotifyVehicleTireUpdate(v, nextV);
+            return nextV;
           }
           return v;
         })
@@ -5025,6 +5066,9 @@ export default function App() {
           } else {
             scheduleVistoriaReminders();
           }
+          scheduleMonthEndTollNotification();
+          scheduleFirstOfMonthTollNotification();
+          syncFleetScheduledNotifications(vehicles);
         }}
       />
 

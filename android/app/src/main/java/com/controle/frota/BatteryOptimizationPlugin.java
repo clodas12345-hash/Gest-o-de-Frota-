@@ -34,7 +34,7 @@ public class BatteryOptimizationPlugin extends Plugin {
     @PluginMethod
     public void requestIgnoreBatteryOptimizations(PluginCall call) {
         Context context = getContext();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && getActivity() != null) {
             PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
             if (pm != null && !pm.isIgnoringBatteryOptimizations(context.getPackageName())) {
                 try {
@@ -75,7 +75,7 @@ public class BatteryOptimizationPlugin extends Plugin {
     @PluginMethod
     public void requestScheduleExactAlarm(PluginCall call) {
         Context context = getContext();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && getActivity() != null) {
             AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
             if (alarmManager != null && !alarmManager.canScheduleExactAlarms()) {
                 try {

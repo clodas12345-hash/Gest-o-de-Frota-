@@ -3,7 +3,17 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 const Filesystem = registerPlugin<any>('Filesystem');
 const Share = registerPlugin<any>('Share');
 const Directory = { Cache: 'CACHE', Documents: 'DOCUMENTS', Data: 'DATA' };
-import { Vehicle, ExpenseLog, WeeklyPayment, Vistoria, VehicleDocument, MaintenanceLog, FuelLog, SinistroLog, PromisePayment, TireState, FinalizedContract, getFineAdminFee, getFineTotal, isWeeklyPaymentPaid, isWeeklyPaymentPreviousContract } from '../types';
+import { Vehicle, ExpenseLog, WeeklyPayment, SentPaymentMessage, Vistoria, VehicleDocument, MaintenanceLog, FuelLog, SinistroLog, PromisePayment, TireState, TireCategory, FinalizedContract, getFineAdminFee, getFineTotal, isWeeklyPaymentPaid, isWeeklyPaymentPreviousContract } from '../types';
+import {
+  TIRE_CATEGORY_LIST,
+  TIRE_CATEGORIES,
+  getTireHealthInfo,
+  getVehicleTireRotationStatus,
+  getVehicleTireReplacementSummary,
+  buildRotatedVehicleTires,
+  inferTireCategory,
+  getLocalTodayIso,
+} from '../utils/tires';
 import { generateVistoriaPDF, generatePaymentReceiptPDF } from '../utils/pdfGenerator';
 import { sendAppNotification, requestNotificationPermission } from '../utils/notifications';
 import { syncVehicleFipe, applyManualFipeOverride } from '../utils/fipeService';
@@ -79,7 +89,8 @@ import {
   GitCompare,
   AlertOctagon,
   CircleDot,
-  Radio
+  Radio,
+  RotateCw
 } from 'lucide-react';
 import { VistoriaComparatorModal } from './VistoriaComparatorModal';
 import { VehicleProfitabilityModal } from './VehicleProfitabilityModal';
@@ -625,8 +636,28 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [newPaymentTollAmount, setNewPaymentTollAmount] = useState<number>(0);
   const [editingTollPaymentId, setEditingTollPaymentId] = useState<string | null>(null);
   const [editingTollAmount, setEditingTollAmount] = useState<number>(0);
+  const [expandedSentMsgsPaymentId, setExpandedSentMsgsPaymentId] = useState<string | null>(null);
   const [showArchivedPayments, setShowArchivedPayments] = useState<boolean>(false);
   const [showFuturePayments, setShowFuturePayments] = useState<boolean>(false);
+
+  const getSentPaymentMessageTypeLabel = (type: string): string => {
+    switch (type) {
+      case 'lembrete':
+        return 'Lembrete';
+      case 'hoje':
+        return 'Vence Hoje';
+      case 'atrasado':
+        return 'Atraso Simples';
+      case 'atrasado_com_juros':
+        return 'Atraso c/ Juros';
+      case 'bloqueado':
+        return 'Bloqueio';
+      case 'renovacao':
+        return 'Renovação';
+      default:
+        return 'Cobrança';
+    }
+  };
 
   useEffect(() => {
     setShowArchivedPayments(false);
@@ -744,7 +775,9 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     baseAmt: number,
     tollAmt: number,
     dueDate: string,
-    createIfMissing: boolean = false
+    createIfMissing: boolean = false,
+    sentMessage?: SentPaymentMessage,
+    templateType?: WhatsAppTemplateKey
   ) => {
     const safeBase = Math.max(0, Number(baseAmt) || 0);
     const safeToll = Math.max(0, Number(tollAmt) || 0);
@@ -755,30 +788,73 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     if (matchingPending) {
       const prevToll = Number(matchingPending.tollAmount) || 0;
       const prevBase = getWeeklyBaseFromPayment(matchingPending, vehicle);
-      if (
-        matchingPending.amount === totalAmt &&
-        prevToll === safeToll &&
-        prevBase === safeBase
-      ) {
+      const amountsChanged =
+        matchingPending.amount !== totalAmt ||
+        prevToll !== safeToll ||
+        prevBase !== safeBase;
+
+      if (!amountsChanged && !sentMessage) {
         return false;
       }
-      const updatedList = existingList.map((p) =>
-        p.id === matchingPending.id
-          ? {
-              ...p,
-              amount: totalAmt,
-              weeklyBaseAmount: safeToll > 0 ? safeBase : undefined,
-              tollAmount: safeToll > 0 ? safeToll : undefined,
-              ...(safeBase !== prevBase ? { isManualAmount: true } : {}),
-            }
-          : p
-      );
+
+      const updatedList = existingList.map((p) => {
+        if (p.id !== matchingPending.id) return p;
+        return {
+          ...p,
+          ...(amountsChanged
+            ? {
+                amount: totalAmt,
+                weeklyBaseAmount: safeToll > 0 ? safeBase : undefined,
+                tollAmount: safeToll > 0 ? safeToll : undefined,
+                ...(safeBase !== prevBase ? { isManualAmount: true } : {}),
+              }
+            : {}),
+          ...(sentMessage
+            ? { sentMessages: [...(p.sentMessages || []), sentMessage] }
+            : {}),
+        };
+      });
       onUpdateVehicle({
         ...vehicle,
         weeklyPayments: updatedList,
       });
       return true;
-    } else if (createIfMissing && totalAmt > 0 && dueDate) {
+    }
+
+    if (sentMessage) {
+      const currentContractPayments = existingList.filter(
+        (p) => !isWeeklyPaymentPreviousContract(p)
+      );
+      const exactDatePayment = dueDate
+        ? currentContractPayments.find((p) => p.date === dueDate || p.scheduledDate === dueDate)
+        : undefined;
+      const fallbackPayment =
+        exactDatePayment ||
+        [...currentContractPayments].sort((a, b) => b.date.localeCompare(a.date))[0];
+
+      if (fallbackPayment) {
+        const updatedList = existingList.map((p) =>
+          p.id === fallbackPayment.id
+            ? {
+                ...p,
+                sentMessages: [...(p.sentMessages || []), sentMessage],
+              }
+            : p
+        );
+        onUpdateVehicle({
+          ...vehicle,
+          weeklyPayments: updatedList,
+        });
+        return true;
+      }
+    }
+
+    const shouldCreate =
+      (createIfMissing || (Boolean(sentMessage) && templateType !== 'renovacao')) &&
+      totalAmt > 0 &&
+      Boolean(dueDate);
+
+    if (shouldCreate) {
       const newPending: WeeklyPayment = {
         id: `wp-toll-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
         date: dueDate,
@@ -788,6 +864,7 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
         isPaid: false,
         isManualDate: true,
         isManualAmount: true,
+        ...(sentMessage ? { sentMessages: [sentMessage] } : {}),
       };
       onUpdateVehicle({
         ...vehicle,
@@ -1005,59 +1082,157 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     setShowBatchPromise(false);
   };
 
+  // Tire rotation & replacement reminder local form state (Tab 6: Pneus)
+  const [tireRotIntervalKm, setTireRotIntervalKm] = useState<number>(vehicle.tireRotationIntervalKm || 10000);
+  const [tireRotLastKm, setTireRotLastKm] = useState<number | ''>(
+    vehicle.tireRotationLastKm !== undefined ? vehicle.tireRotationLastKm : ''
+  );
+  const [tireRotLastDate, setTireRotLastDate] = useState<string>(vehicle.tireRotationLastDate || '');
+  const [tireRotNextKm, setTireRotNextKm] = useState<number | ''>(
+    vehicle.tireRotationNextKm !== undefined ? vehicle.tireRotationNextKm : ''
+  );
+  const [tireRotNextDate, setTireRotNextDate] = useState<string>(vehicle.tireRotationNextDate || '');
+  const [tireReplaceReminderDate, setTireReplaceReminderDate] = useState<string>(
+    vehicle.tireReplacementReminderDate || ''
+  );
+  const [tirePushEnabled, setTirePushEnabled] = useState<boolean>(
+    vehicle.tireRemindersPushEnabled !== false
+  );
+  const [tireRotSavedMsg, setTireRotSavedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTireRotIntervalKm(vehicle.tireRotationIntervalKm || 10000);
+    setTireRotLastKm(vehicle.tireRotationLastKm !== undefined ? vehicle.tireRotationLastKm : '');
+    setTireRotLastDate(vehicle.tireRotationLastDate || '');
+    setTireRotNextKm(vehicle.tireRotationNextKm !== undefined ? vehicle.tireRotationNextKm : '');
+    setTireRotNextDate(vehicle.tireRotationNextDate || '');
+    setTireReplaceReminderDate(vehicle.tireReplacementReminderDate || '');
+    setTirePushEnabled(vehicle.tireRemindersPushEnabled !== false);
+  }, [
+    vehicle.id,
+    vehicle.tireRotationIntervalKm,
+    vehicle.tireRotationLastKm,
+    vehicle.tireRotationLastDate,
+    vehicle.tireRotationNextKm,
+    vehicle.tireRotationNextDate,
+    vehicle.tireReplacementReminderDate,
+    vehicle.tireRemindersPushEnabled,
+  ]);
+
+  const handleSaveTireRotationAndReminders = async () => {
+    if (tirePushEnabled) {
+      await requestNotificationPermission();
+    }
+    const safeInterval = Math.max(1000, Number(tireRotIntervalKm) || 10000);
+    const parsedLastKm = tireRotLastKm === '' ? undefined : Math.max(0, Number(tireRotLastKm) || 0);
+    const parsedNextKm =
+      tireRotNextKm !== ''
+        ? Math.max(0, Number(tireRotNextKm) || 0)
+        : parsedLastKm !== undefined
+        ? parsedLastKm + safeInterval
+        : undefined;
+
+    onUpdateVehicle({
+      ...vehicle,
+      tireRotationIntervalKm: safeInterval,
+      tireRotationLastKm: parsedLastKm,
+      tireRotationLastDate: tireRotLastDate || undefined,
+      tireRotationNextKm: parsedNextKm,
+      tireRotationNextDate: tireRotNextDate || undefined,
+      tireReplacementReminderDate: tireReplaceReminderDate || undefined,
+      tireRemindersPushEnabled: tirePushEnabled,
+    });
+    setTireRotSavedMsg('✅ Rodízio e lembretes salvos com Push ativo!');
+    setTimeout(() => setTireRotSavedMsg(null), 3000);
+  };
+
+  const handlePerformTireRotationNow = async () => {
+    if (tirePushEnabled) {
+      await requestNotificationPermission();
+    }
+    const baseVehicle: Vehicle = {
+      ...vehicle,
+      tireRotationIntervalKm: Math.max(1000, Number(tireRotIntervalKm) || 10000),
+      tireRemindersPushEnabled: tirePushEnabled,
+    };
+    const rotated = buildRotatedVehicleTires(baseVehicle, vehicle.currentKm || 0, getLocalTodayIso());
+    setTireRotLastKm(rotated.tireRotationLastKm ?? '');
+    setTireRotLastDate(rotated.tireRotationLastDate || '');
+    setTireRotNextKm(rotated.tireRotationNextKm ?? '');
+    setTireRotNextDate('');
+    onUpdateVehicle(rotated);
+    setTireRotSavedMsg('✅ Rodízio registrado! Próximo rodízio atualizado automaticamente.');
+    setTimeout(() => setTireRotSavedMsg(null), 3500);
+  };
+
   // Dedicated Tire Edit Modal state & handlers
   const [editingTireModal, setEditingTireModal] = useState<{
     position: 'Frontal Esquerdo' | 'Frontal Direito' | 'Traseiro Esquerdo' | 'Traseiro Direito' | 'Estepe';
     brand: string;
     model: string;
+    category: TireCategory;
     installedKm: number;
     expectedLifeKm: number;
     installedDate: string;
     twiMm: number | '';
+    replacementReminderDate: string;
   } | null>(null);
 
   const handleOpenEditTire = (pos: TireState['position']) => {
     const existing = (vehicle.tires || []).find(t => t.position === pos);
+    const cat = inferTireCategory(existing);
     setEditingTireModal({
       position: pos,
       brand: existing?.brand || 'Pirelli',
       model: existing?.model || '',
+      category: cat,
       installedKm: existing?.installedKm !== undefined ? existing.installedKm : (vehicle.currentKm || 0),
-      expectedLifeKm: existing?.expectedLifeKm || 45000,
+      expectedLifeKm: existing?.expectedLifeKm || TIRE_CATEGORIES[cat].defaultKm,
       installedDate: existing?.installedDate || new Date().toISOString().split('T')[0],
-      twiMm: existing?.twiMm !== undefined ? existing.twiMm : 6.0
+      twiMm: existing?.twiMm !== undefined ? existing.twiMm : 6.0,
+      replacementReminderDate: existing?.replacementReminderDate || '',
     });
   };
 
-  const handleSaveTireModal = (e?: React.FormEvent) => {
+  const handleSaveTireModal = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!editingTireModal) return;
 
+    if (editingTireModal.replacementReminderDate && vehicle.tireRemindersPushEnabled !== false) {
+      await requestNotificationPermission();
+    }
+
     const brand = editingTireModal.brand.trim() || 'Pirelli';
+    const category = editingTireModal.category || 'intermediario';
     const installedKm = Number(editingTireModal.installedKm) || 0;
-    const expectedLifeKm = Number(editingTireModal.expectedLifeKm) || 45000;
+    const expectedLifeKm = Number(editingTireModal.expectedLifeKm) || TIRE_CATEGORIES[category].defaultKm;
     const twiMm = editingTireModal.twiMm === '' ? undefined : Number(editingTireModal.twiMm);
     const currentKm = vehicle.currentKm || 0;
     const drivenKm = Math.max(0, currentKm - installedKm);
     const lifeRemainingPct = Math.max(0, Math.min(100, Math.round(((expectedLifeKm - drivenKm) / expectedLifeKm) * 100)));
 
     let status: 'Good' | 'Warning' | 'Replace' = 'Good';
-    if (lifeRemainingPct < 25 || (twiMm !== undefined && twiMm <= 2.0)) {
+    if (drivenKm >= expectedLifeKm || lifeRemainingPct < 25 || (twiMm !== undefined && twiMm <= 2.0)) {
       status = 'Replace';
     } else if (lifeRemainingPct < 50 || (twiMm !== undefined && twiMm <= 3.5)) {
       status = 'Warning';
     }
 
+    const existing = (vehicle.tires || []).find(t => t.position === editingTireModal.position);
     const updatedTire: TireState = {
-      id: `tire-${editingTireModal.position.replace(/\s+/g, '-').toLowerCase()}-${Date.now()}`,
+      id: existing?.id || `tire-${editingTireModal.position.replace(/\s+/g, '-').toLowerCase()}-${Date.now()}`,
       position: editingTireModal.position,
       brand,
       model: editingTireModal.model.trim() || undefined,
+      category,
       installedKm,
       expectedLifeKm,
       installedDate: editingTireModal.installedDate || undefined,
       twiMm,
-      status
+      status,
+      lastRotationKm: existing?.lastRotationKm,
+      lastRotationDate: existing?.lastRotationDate,
+      replacementReminderDate: editingTireModal.replacementReminderDate || undefined,
     };
 
     const nextTires = [
@@ -2623,14 +2798,13 @@ _Enviado via sistema de gestão de frota._`;
     };
   };
 
-  const getTireStatus = (installedKm: number) => {
-    const diff = (vehicle.currentKm || 0) - installedKm;
-    return {
-      kmTraveled: diff,
-      needsRotation: diff >= 10000,
-      needsReplacement: diff >= 40000,
-      isWarning: diff >= 35000
-    };
+  const getTireStatus = (tire: TireState) => {
+    return getTireHealthInfo(
+      tire,
+      vehicle.currentKm || 0,
+      vehicle.tireRotationIntervalKm || 10000,
+      vehicle.tireRotationLastKm
+    );
   };
 
   const cnhStatus = getCnhStatus();
@@ -2651,52 +2825,34 @@ _Enviado via sistema de gestão de frota._`;
   };
 
   const getTireAlertState = () => {
-    if (!vehicle.tires || vehicle.tires.length === 0) return null;
-    const currentKm = vehicle.currentKm || 0;
-
-    let hasReplace = false;
-    let hasWarning = false;
-    let countReplace = 0;
-    let countWarning = 0;
-
-    for (const tire of vehicle.tires) {
-      const drivenKm = Math.max(0, currentKm - (tire.installedKm || 0));
-      const expected = tire.expectedLifeKm || 40000;
-      const lifeRemainingPct = Math.max(0, Math.min(100, Math.round(((expected - drivenKm) / expected) * 100)));
-
-      const isReplace = tire.status === 'Replace' || lifeRemainingPct < 25 || (tire.twiMm !== undefined && tire.twiMm <= 2.0) || drivenKm >= 40000;
-      const isWarning = tire.status === 'Warning' || (!isReplace && (lifeRemainingPct < 50 || (tire.twiMm !== undefined && tire.twiMm <= 3.5) || drivenKm >= 35000));
-
-      if (isReplace) {
-        hasReplace = true;
-        countReplace++;
-      } else if (isWarning) {
-        hasWarning = true;
-        countWarning++;
-      }
-    }
-
-    if (hasReplace) {
+    const repSummary = getVehicleTireReplacementSummary(vehicle);
+    if (repSummary.needsReplacement) {
+      const cnt = repSummary.replaceCount;
       return {
         level: 'Replace' as const,
-        count: countReplace,
-        badgeText: countReplace > 1 ? `PNEUS: ${countReplace} TROCAS` : 'PNEUS: TROCAR',
+        count: cnt,
+        badgeText: cnt > 1 ? `PNEUS: ${cnt} TROCAS` : 'PNEUS: TROCAR',
         badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40 shadow-xs shadow-rose-500/10',
         dotColor: 'bg-rose-500 animate-ping',
         borderClass: 'border-rose-500/80 shadow-[0_0_15px_rgba(244,63,94,0.3)] ring-1 ring-rose-500/40',
-        title: `${countReplace} pneu(s) com desgaste crítico ou status de troca necessária!`
+        title: cnt > 0
+          ? `${cnt} pneu(s) com desgaste crítico ou limite de troca atingido!`
+          : 'Lembrete de troca de pneus vencido!'
       };
     }
 
-    if (hasWarning) {
+    if (repSummary.isNearReplacement) {
+      const cnt = repSummary.warningCount;
       return {
         level: 'Warning' as const,
-        count: countWarning,
-        badgeText: countWarning > 1 ? `PNEUS: ${countWarning} ATENÇÃO` : 'PNEUS: ATENÇÃO',
+        count: cnt,
+        badgeText: cnt > 1 ? `PNEUS: ${cnt} ATENÇÃO` : 'PNEUS: ATENÇÃO',
         badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-xs shadow-amber-500/10',
         dotColor: 'bg-amber-500 animate-pulse',
         borderClass: 'border-amber-500/80 shadow-[0_0_15px_rgba(245,158,11,0.25)] ring-1 ring-amber-500/30',
-        title: `${countWarning} pneu(s) com desgaste ou status de atenção!`
+        title: cnt > 0
+          ? `${cnt} pneu(s) com desgaste ou status de atenção!`
+          : 'Lembrete próximo para troca dos pneus!'
       };
     }
 
@@ -2704,6 +2860,7 @@ _Enviado via sistema de gestão de frota._`;
   };
 
   const vehicleTireAlert = getTireAlertState();
+  const vehicleTireRotationStatus = getVehicleTireRotationStatus(vehicle);
 
   return (
     <div 
@@ -2823,27 +2980,25 @@ _Enviado via sistema de gestão de frota._`;
                   <Gauge className="w-3 h-3 shrink-0" />
                   <span>{vehicleTireAlert.badgeText}</span>
                 </button>
-              ) : (() => {
-                const tireIssues = (vehicle.tires || []).map(t => getTireStatus(t.installedKm));
-                const needsRotation = tireIssues.some(s => s.needsRotation);
-                if (!needsRotation) return null;
-                
-                return (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsExpanded(true);
-                      setActiveTab('pneus');
-                    }}
-                    className="flex items-center gap-1 text-[10px] font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/25 px-2 py-0.5 rounded-md border transition-all cursor-pointer"
-                    title="Pneus precisam de RODÍZIO!"
-                  >
-                    <Gauge className="w-3 h-3 shrink-0 text-amber-400" />
-                    <span>PNEUS: RODÍZIO</span>
-                  </button>
-                );
-              })()}
+              ) : (vehicleTireRotationStatus.needsRotation || vehicleTireRotationStatus.isNearRotation) ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsExpanded(true);
+                    setActiveTab('pneus');
+                  }}
+                  className={`flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md border transition-all cursor-pointer ${
+                    vehicleTireRotationStatus.needsRotation
+                      ? 'bg-orange-500/20 text-orange-300 border-orange-500/40 animate-pulse'
+                      : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
+                  }`}
+                  title="Pneus precisam de RODÍZIO!"
+                >
+                  <RotateCw className="w-3 h-3 shrink-0" />
+                  <span>{vehicleTireRotationStatus.needsRotation ? 'PNEUS: RODÍZIO PENDENTE' : 'PNEUS: RODÍZIO PRÓXIMO'}</span>
+                </button>
+              ) : null}
               {revCountdown && revCountdown.isWithin3Days && (
                 <button
                   type="button"
@@ -5395,11 +5550,21 @@ _Enviado via sistema de gestão de frota._`;
                           }
 
 
+                          const sentEntry: SentPaymentMessage = {
+                            id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                            type: paymentWhatsAppType,
+                            text: customPaymentMsgText,
+                            sentAt: new Date().toISOString(),
+                            phone: cleanPhone,
+                          };
+
                           syncWhatsAppValuesToPendingPayment(
                             paymentWhatsAppAmount,
                             paymentWhatsAppTollAmount,
                             paymentWhatsAppDueDate,
-                            false
+                            false,
+                            sentEntry,
+                            paymentWhatsAppType
                           );
 
                           const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(customPaymentMsgText)}`;
@@ -5683,6 +5848,23 @@ _Enviado via sistema de gestão de frota._`;
                               Semanal {formatBRL(getWeeklyBaseFromPayment(p, vehicle))} + Pedágio {formatBRL(tollVal)}
                             </button>
                           )}
+                          {p.sentMessages && p.sentMessages.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedSentMsgsPaymentId((prev) => (prev === p.id ? null : p.id))
+                              }
+                              className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 font-semibold whitespace-nowrap underline decoration-emerald-500/40 underline-offset-2 cursor-pointer"
+                              title="Ver mensagens de cobrança enviadas para este pagamento"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              <span>
+                                {p.sentMessages.length === 1
+                                  ? '1 msg enviada'
+                                  : `${p.sentMessages.length} msgs enviadas`}
+                              </span>
+                            </button>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0 ml-auto">
@@ -5790,6 +5972,56 @@ _Enviado via sistema de gestão de frota._`;
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Mensagens de cobrança enviadas e salvas neste pagamento */}
+                      {expandedSentMsgsPaymentId === p.id && p.sentMessages && p.sentMessages.length > 0 && (
+                        <div className="pt-2 border-t border-emerald-500/20 space-y-2">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-emerald-300 font-bold flex items-center gap-1">
+                              <MessageCircle className="w-3 h-3" />
+                              Mensagens enviadas ({p.sentMessages.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedSentMsgsPaymentId(null)}
+                              className="text-gray-400 hover:text-white p-0.5 cursor-pointer"
+                              title="Fechar mensagens enviadas"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                            {[...p.sentMessages].reverse().map((msg) => {
+                              const sentDateObj = msg.sentAt ? new Date(msg.sentAt) : null;
+                              const sentFormatted =
+                                sentDateObj && !isNaN(sentDateObj.getTime())
+                                  ? `${sentDateObj.toLocaleDateString('pt-BR')} às ${sentDateObj.toLocaleTimeString('pt-BR', {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}`
+                                  : '';
+                              return (
+                                <div
+                                  key={msg.id}
+                                  className="p-2 rounded-lg bg-black/50 border border-emerald-500/15 space-y-1"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-[9px] text-gray-400 flex-wrap">
+                                    <span className="font-bold text-emerald-300">
+                                      {getSentPaymentMessageTypeLabel(msg.type)}
+                                    </span>
+                                    {sentFormatted && (
+                                      <span className="font-mono text-gray-400">{sentFormatted}</span>
+                                    )}
+                                  </div>
+                                  <pre className="text-[11px] text-gray-200 whitespace-pre-wrap font-sans leading-relaxed break-words">
+                                    {msg.text}
+                                  </pre>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       )}
@@ -8257,19 +8489,40 @@ _Enviado via sistema de gestão de frota._`;
                             className="p-2.5 bg-black/40 hover:bg-white/[0.04] border border-white/5 hover:border-white/10 rounded-lg flex justify-between items-center cursor-pointer transition-all group"
                           >
                             <div className="min-w-0">
-                              <p className="text-[10px] font-bold text-white group-hover:text-blue-300 transition-colors">{pos}</p>
-                              <p className="text-[9px] text-gray-500 truncate">{tire ? `${tire.brand}${tire.model ? ` • ${tire.model}` : ''} • ${tire.installedKm.toLocaleString('pt-BR')} KM` : 'Não registrado (toque para configurar)'}</p>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="text-[10px] font-bold text-white group-hover:text-blue-300 transition-colors">{pos}</p>
+                                {tire && (() => {
+                                  const status = getTireStatus(tire);
+                                  return (
+                                    <span className={`text-[8px] font-bold px-1.5 py-0.2 rounded border ${status.categorySpec.badgeClass}`}>
+                                      {status.categorySpec.shortLabel}
+                                    </span>
+                                  );
+                                })()}
+                              </div>
+                              <p className="text-[9px] text-gray-500 truncate">
+                                {tire
+                                  ? (() => {
+                                      const status = getTireStatus(tire);
+                                      return `${tire.brand}${tire.model ? ` • ${tire.model}` : ''} • ${status.drivenKm.toLocaleString('pt-BR')}/${status.expectedLifeKm.toLocaleString('pt-BR')} km`;
+                                    })()
+                                  : 'Não registrado (toque para configurar)'}
+                              </p>
                             </div>
                             <div className="flex items-center gap-2">
                               {tire && (() => {
-                                const status = getTireStatus(tire.installedKm);
+                                const status = getTireStatus(tire);
                                 return (
                                   <div className="flex items-center gap-1.5">
-                                    {status.needsRotation && !status.needsReplacement && (
+                                    {status.needsReplacement ? (
+                                      <span className="text-[8px] bg-rose-500/20 text-rose-300 px-1 rounded border border-rose-500/30 font-bold">
+                                        TROCAR
+                                      </span>
+                                    ) : status.needsRotation ? (
                                       <span className="text-[8px] bg-amber-500/20 text-amber-300 px-1 rounded border border-amber-500/20 font-bold animate-pulse">
                                         RODÍZIO
                                       </span>
-                                    )}
+                                    ) : null}
                                     <div className={`w-2 h-2 rounded-full ${status.needsReplacement ? 'bg-rose-500' : status.isWarning || status.needsRotation ? 'bg-amber-500' : 'bg-emerald-500'}`} />
                                   </div>
                                 );
@@ -8304,19 +8557,40 @@ _Enviado via sistema de gestão de frota._`;
                             className="p-2.5 bg-black/40 hover:bg-white/[0.04] border border-white/5 hover:border-white/10 rounded-lg flex justify-between items-center cursor-pointer transition-all group"
                           >
                             <div className="min-w-0">
-                              <p className="text-[10px] font-bold text-white group-hover:text-blue-300 transition-colors">{pos}</p>
-                              <p className="text-[9px] text-gray-500 truncate">{tire ? `${tire.brand}${tire.model ? ` • ${tire.model}` : ''} • ${tire.installedKm.toLocaleString('pt-BR')} KM` : 'Não registrado (toque para configurar)'}</p>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="text-[10px] font-bold text-white group-hover:text-blue-300 transition-colors">{pos}</p>
+                                {tire && (() => {
+                                  const status = getTireStatus(tire);
+                                  return (
+                                    <span className={`text-[8px] font-bold px-1.5 py-0.2 rounded border ${status.categorySpec.badgeClass}`}>
+                                      {status.categorySpec.shortLabel}
+                                    </span>
+                                  );
+                                })()}
+                              </div>
+                              <p className="text-[9px] text-gray-500 truncate">
+                                {tire
+                                  ? (() => {
+                                      const status = getTireStatus(tire);
+                                      return `${tire.brand}${tire.model ? ` • ${tire.model}` : ''} • ${status.drivenKm.toLocaleString('pt-BR')}/${status.expectedLifeKm.toLocaleString('pt-BR')} km`;
+                                    })()
+                                  : 'Não registrado (toque para configurar)'}
+                              </p>
                             </div>
                             <div className="flex items-center gap-2">
                               {tire && (() => {
-                                const status = getTireStatus(tire.installedKm);
+                                const status = getTireStatus(tire);
                                 return (
                                   <div className="flex items-center gap-1.5">
-                                    {status.needsRotation && !status.needsReplacement && (
+                                    {status.needsReplacement ? (
+                                      <span className="text-[8px] bg-rose-500/20 text-rose-300 px-1 rounded border border-rose-500/30 font-bold">
+                                        TROCAR
+                                      </span>
+                                    ) : status.needsRotation ? (
                                       <span className="text-[8px] bg-amber-500/20 text-amber-300 px-1 rounded border border-amber-500/20 font-bold animate-pulse">
                                         RODÍZIO
                                       </span>
-                                    )}
+                                    ) : null}
                                     <div className={`w-2 h-2 rounded-full ${status.needsReplacement ? 'bg-rose-500' : status.isWarning || status.needsRotation ? 'bg-amber-500' : 'bg-emerald-500'}`} />
                                   </div>
                                 );
@@ -8340,10 +8614,186 @@ _Enviado via sistema de gestão de frota._`;
                   </div>
                 </div>
 
-                <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg">
-                  <p className="text-[10px] text-blue-300 leading-relaxed">
-                    <strong>Dica:</strong> O rodízio de pneus é recomendado a cada 10.000 KM para garantir um desgaste uniforme e aumentar a vida útil da frota.
-                  </p>
+                {/* Realizar Rodízio & Lembretes de Troca (Push Ativo) */}
+                <div className="p-3.5 bg-black/40 border border-orange-500/25 rounded-xl space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
+                    <div>
+                      <h4 className="text-[11px] font-bold text-orange-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <RotateCw className="w-3.5 h-3.5 text-orange-400" />
+                        <span>Realizar Rodízio & Lembretes de Troca</span>
+                      </h4>
+                      <p className="text-[10px] text-gray-400">
+                        Econômico: 25–40 mil km • Intermediário: 35–50 mil km • Premium: 50–70 mil km
+                      </p>
+                    </div>
+                    <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-[10px] font-bold cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={tirePushEnabled}
+                        onChange={(e) => setTirePushEnabled(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-orange-500 cursor-pointer"
+                      />
+                      <Bell className={`w-3 h-3 ${tirePushEnabled ? 'text-emerald-400' : 'text-gray-500'}`} />
+                      <span className={tirePushEnabled ? 'text-emerald-300' : 'text-gray-400'}>
+                        {tirePushEnabled ? 'Push Ativo' : 'Push Pausado'}
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Status summary alerts */}
+                  {(() => {
+                    const rotSt = getVehicleTireRotationStatus({
+                      ...vehicle,
+                      tireRotationIntervalKm: Number(tireRotIntervalKm) || 10000,
+                      tireRotationLastKm: tireRotLastKm === '' ? vehicle.tireRotationLastKm : Number(tireRotLastKm),
+                      tireRotationNextKm: tireRotNextKm === '' ? undefined : Number(tireRotNextKm),
+                      tireRotationNextDate: tireRotNextDate || undefined,
+                    });
+                    const repSm = getVehicleTireReplacementSummary({
+                      ...vehicle,
+                      tireReplacementReminderDate: tireReplaceReminderDate || undefined,
+                    });
+                    return (
+                      <div className="flex flex-wrap gap-2 text-[10px]">
+                        <span className={`px-2 py-1 rounded-lg border font-semibold ${
+                          rotSt.needsRotation
+                            ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                            : rotSt.isNearRotation
+                            ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                            : 'bg-white/5 border-white/10 text-gray-300'
+                        }`}>
+                          {rotSt.kmRemaining !== null
+                            ? rotSt.kmRemaining <= 0
+                              ? `Rodízio vencido há ${Math.abs(rotSt.kmRemaining).toLocaleString('pt-BR')} km`
+                              : `Próximo rodízio em ${rotSt.kmRemaining.toLocaleString('pt-BR')} km`
+                            : 'Defina o KM do último rodízio'}
+                        </span>
+                        {(repSm.needsReplacement || repSm.isNearReplacement) && (
+                          <span className={`px-2 py-1 rounded-lg border font-semibold ${
+                            repSm.needsReplacement
+                              ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                              : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                          }`}>
+                            {repSm.replaceCount > 0
+                              ? `${repSm.replaceCount} pneu(s) para troca`
+                              : repSm.warningCount > 0
+                              ? `${repSm.warningCount} pneu(s) em atenção`
+                              : 'Lembrete de troca próximo/hoje'}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="text-[9px] font-bold text-gray-400 uppercase block mb-1">
+                        KM Último Rodízio
+                      </label>
+                      <input
+                        type="number"
+                        value={tireRotLastKm}
+                        onChange={(e) => {
+                          const val = e.target.value === '' ? '' : Number(e.target.value);
+                          setTireRotLastKm(val);
+                          if (val !== '') {
+                            setTireRotNextKm(Number(val) + (Number(tireRotIntervalKm) || 10000));
+                          }
+                        }}
+                        placeholder={String(vehicle.currentKm || 0)}
+                        className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white font-mono focus:outline-hidden focus:border-orange-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold text-gray-400 uppercase block mb-1">
+                        Data Último Rodízio
+                      </label>
+                      <input
+                        type="date"
+                        value={tireRotLastDate}
+                        onChange={(e) => setTireRotLastDate(e.target.value)}
+                        className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white font-mono focus:outline-hidden focus:border-orange-500 scheme-dark"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold text-gray-400 uppercase block mb-1">
+                        Intervalo Rodízio (KM)
+                      </label>
+                      <input
+                        type="number"
+                        value={tireRotIntervalKm}
+                        onChange={(e) => {
+                          const interval = Number(e.target.value) || 10000;
+                          setTireRotIntervalKm(interval);
+                          if (tireRotLastKm !== '') {
+                            setTireRotNextKm(Number(tireRotLastKm) + interval);
+                          }
+                        }}
+                        placeholder="10000"
+                        className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white font-mono focus:outline-hidden focus:border-orange-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold text-orange-300 uppercase block mb-1">
+                        Próximo Rodízio (KM)
+                      </label>
+                      <input
+                        type="number"
+                        value={tireRotNextKm}
+                        onChange={(e) => setTireRotNextKm(e.target.value === '' ? '' : Number(e.target.value))}
+                        placeholder="Ex: 60000"
+                        className="w-full text-xs bg-black border border-orange-500/30 rounded-lg px-2.5 py-1.5 text-white font-mono focus:outline-hidden focus:border-orange-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold text-orange-300 uppercase block mb-1">
+                        Lembrete Rodízio (Data Push)
+                      </label>
+                      <input
+                        type="date"
+                        value={tireRotNextDate}
+                        onChange={(e) => setTireRotNextDate(e.target.value)}
+                        className="w-full text-xs bg-black border border-orange-500/30 rounded-lg px-2.5 py-1.5 text-white font-mono focus:outline-hidden focus:border-orange-400 scheme-dark"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold text-amber-300 uppercase block mb-1">
+                        Lembrete Troca Pneus (Data Push)
+                      </label>
+                      <input
+                        type="date"
+                        value={tireReplaceReminderDate}
+                        onChange={(e) => setTireReplaceReminderDate(e.target.value)}
+                        className="w-full text-xs bg-black border border-amber-500/30 rounded-lg px-2.5 py-1.5 text-white font-mono focus:outline-hidden focus:border-amber-400 scheme-dark"
+                      />
+                    </div>
+                  </div>
+
+                  {tireRotSavedMsg && (
+                    <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
+                      {tireRotSavedMsg}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handlePerformTireRotationNow}
+                      className="px-3 py-1.5 bg-orange-600/20 hover:bg-orange-600/35 border border-orange-500/40 text-orange-300 rounded-lg text-[10px] font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                      title="Alternar pneus dianteiros/traseiros e registrar rodízio no KM atual"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      <span>Realizar Rodízio Agora ({(vehicle.currentKm || 0).toLocaleString('pt-BR')} km)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveTireRotationAndReminders}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[10px] font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Salvar Rodízio & Lembretes</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -8956,7 +9406,40 @@ _Enviado via sistema de gestão de frota._`;
             </div>
 
             {/* Form */}
-            <form onSubmit={handleSaveTireModal} className="space-y-3.5">
+            <form onSubmit={handleSaveTireModal} className="space-y-3.5 max-h-[75vh] overflow-y-auto pr-1">
+              {/* Classificação do Pneu */}
+              <div>
+                <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1.5">
+                  Classificação do Pneu (Durabilidade Estimada)
+                </label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {TIRE_CATEGORY_LIST.map((cat) => {
+                    const isSelected = editingTireModal.category === cat.key;
+                    return (
+                      <button
+                        key={cat.key}
+                        type="button"
+                        onClick={() =>
+                          setEditingTireModal({
+                            ...editingTireModal,
+                            category: cat.key,
+                            expectedLifeKm: cat.defaultKm,
+                          })
+                        }
+                        className={`px-3 py-2 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between ${
+                          isSelected
+                            ? 'bg-orange-500/20 border-orange-500/50 text-white'
+                            : 'bg-black/60 border-white/10 text-gray-400 hover:border-white/25 hover:text-white'
+                        }`}
+                      >
+                        <span className="text-[11px] font-bold">{cat.label}</span>
+                        <span className="text-[10px] font-mono text-orange-300">{cat.rangeText}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Quick Brand suggestions */}
               <div>
                 <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">
@@ -9037,6 +9520,9 @@ _Enviado via sistema de gestão de frota._`;
                     placeholder="45000"
                     className="w-full text-xs bg-black/60 border border-white/15 rounded-xl p-2.5 text-white font-mono font-bold focus:outline-hidden focus:border-orange-500"
                   />
+                  <span className="text-[9px] text-gray-500 block mt-0.5">
+                    Faixa {TIRE_CATEGORIES[editingTireModal.category].shortLabel}: {TIRE_CATEGORIES[editingTireModal.category].rangeText}
+                  </span>
                 </div>
               </div>
 
@@ -9066,6 +9552,19 @@ _Enviado via sistema de gestão de frota._`;
                     className="w-full text-xs bg-black/60 border border-white/15 rounded-xl p-2.5 text-white font-medium focus:outline-hidden focus:border-orange-500 scheme-dark"
                   />
                 </div>
+              </div>
+
+              {/* Lembrete de Troca do Pneu (Push) */}
+              <div>
+                <label className="text-[10px] font-bold text-amber-300 uppercase block mb-1">
+                  Lembrete de Troca deste Pneu (Data Push)
+                </label>
+                <input
+                  type="date"
+                  value={editingTireModal.replacementReminderDate}
+                  onChange={(e) => setEditingTireModal({ ...editingTireModal, replacementReminderDate: e.target.value })}
+                  className="w-full text-xs bg-black/60 border border-amber-500/30 rounded-xl p-2.5 text-white font-medium focus:outline-hidden focus:border-amber-400 scheme-dark"
+                />
               </div>
 
               {/* Actions */}

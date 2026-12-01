@@ -48,7 +48,8 @@ import {
   setNotificationPreferences,
   DEFAULT_NOTIFICATION_PREFERENCES,
   scheduleMonthEndTollNotification,
-  scheduleFirstOfMonthTollNotification
+  scheduleFirstOfMonthTollNotification,
+  syncFleetScheduledNotifications
 } from '../utils/notifications';
 import {
   WhatsAppTemplateKey,
@@ -323,6 +324,8 @@ export function SettingsModal({
       scheduleMonthEndTollNotification();
     } else if (key === 'toll_day1_reminder') {
       scheduleFirstOfMonthTollNotification();
+    } else {
+      syncFleetScheduledNotifications(vehicles);
     }
   };
 
@@ -337,6 +340,7 @@ export function SettingsModal({
     onToggleFridayReminder(!enable);
     scheduleMonthEndTollNotification();
     scheduleFirstOfMonthTollNotification();
+    syncFleetScheduledNotifications(vehicles);
   };
 
   const handleRequestPermission = async () => {

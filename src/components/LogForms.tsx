@@ -1416,6 +1416,13 @@ export function LogForms({
         driverCnhPhotoUrl: driverCnhPhotoUrl || '',
         driverAddressProofUrl: driverAddressProofUrl || '',
         tires: (tires && tires.length > 0) ? tires : (vehicleToEdit?.tires || []),
+        tireRotationIntervalKm: vehicleToEdit?.tireRotationIntervalKm,
+        tireRotationLastKm: vehicleToEdit?.tireRotationLastKm,
+        tireRotationLastDate: vehicleToEdit?.tireRotationLastDate,
+        tireRotationNextKm: vehicleToEdit?.tireRotationNextKm,
+        tireRotationNextDate: vehicleToEdit?.tireRotationNextDate,
+        tireReplacementReminderDate: vehicleToEdit?.tireReplacementReminderDate,
+        tireRemindersPushEnabled: vehicleToEdit?.tireRemindersPushEnabled,
         extraExpenses,
         documents: (() => {
           const baseDocs = [...attachedDocs];
