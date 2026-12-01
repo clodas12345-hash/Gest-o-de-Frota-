@@ -7,14 +7,16 @@ export type WhatsAppTemplateKey =
   | 'atrasado'
   | 'atrasado_com_juros'
   | 'bloqueado'
-  | 'renovacao';
+  | 'renovacao'
+  | 'aniversario';
 
-export type CoreWhatsAppTemplateCategory = 'pagamento' | 'atraso' | 'renovacao';
+export type CoreWhatsAppTemplateCategory = 'pagamento' | 'atraso' | 'renovacao' | 'aniversario';
 
 export const CORE_TO_TEMPLATE_KEY: Record<CoreWhatsAppTemplateCategory, WhatsAppTemplateKey> = {
   pagamento: 'lembrete',
   atraso: 'atrasado',
   renovacao: 'renovacao',
+  aniversario: 'aniversario',
 };
 
 const WHATSAPP_TEMPLATES_TOLL_MIGRATED_KEY = 'fleet_whatsapp_templates_toll_v2';
@@ -27,6 +29,7 @@ export const DEFAULT_WHATSAPP_TEMPLATES: Record<WhatsAppTemplateKey, string> = {
   atrasado_com_juros: `Olá, *{motorista}*.\n\nIdentificamos que o pagamento semanal do veículo *{veiculo}* ({placa}) está em *atraso*.\n\n💵 *Valor Semanal:* R$ {valor_semanal}\n🛣️ *Pedágio / Tag:* R$ {pedagio}\n⚠️ *Valor original (c/ Pedágio):* R$ {valor}\n➕ *Juros/Multa:* R$ {juros}\n💰 *Total com Juros:* R$ {total_com_juros}\n🔑 *Chave PIX:* {chave_pix}\n\n📌 *Obs.:* Valor inclui pedágio/tag quando houver utilização no período.\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nRegularize e envie o comprovante pelo link:\n🔗 {link_comprovante}\n\nFicamos no aguardo. Obrigado!`,
   bloqueado: `🚨 *AVISO DE BLOQUEIO DO VEÍCULO* 🚨\n\nOlá, *{motorista}*!\n\nInformamos que devido à inadimplência e falta de pagamento do aluguel semanal referente ao veículo *{veiculo}* ({placa}), o sistema realizou o *bloqueio remoto* do veículo por falta de pagamento.\n\n⚠️ *Valor em aberto:* R$ {valor}\n🗓️ *Vencimento original:* {vencimento}\n\n(👉 *Caso a mensagem esteja cortada, clique em "LER MAIS" para que o link esteja todo disponível*)\nPara efetuar a regularização e solicitar o desbloqueio, envie o comprovante de pagamento pelo link:\n🔗 {link_comprovante}\n\nAssim que o pagamento for confirmado, o acesso será liberado. Evite medidas contratuais adicionais.`,
   renovacao: `Olá, *{motorista}*! Tudo bem? 🔄\n\nO período atual do seu contrato de locação do veículo *{veiculo}* (Placa: *{placa}*) está próximo da data de *renovação* (*{vencimento}*).\n\n💵 *Valor semanal vigente:* R$ {valor}\n\nPor favor, confirme se deseja seguir com a renovação do contrato para mantermos tudo regularizado!\n\nQualquer dúvida estou à disposição. 🤝`,
+  aniversario: `🎂🎉 *Feliz Aniversário, {motorista}!* 🎉🎂\n\nDesejamos a você muita saúde, paz, sucesso e muitas conquistas nesta nova etapa!\n\nQue o seu dia seja incrível e repleto de alegria. Agradecemos pela parceria de sempre!\n\nForte abraço! 🚗✨\n*{locador}*`,
 };
 
 export interface WhatsAppTemplateVariableDef {
@@ -47,6 +50,7 @@ export const WHATSAPP_TEMPLATE_VARIABLES: WhatsAppTemplateVariableDef[] = [
   { token: '{juros}', label: 'Juros/Multa', example: '65,00' },
   { token: '{total_com_juros}', label: 'Total c/ Juros', example: '760,00' },
   { token: '{link_comprovante}', label: 'Link Comprovante', example: 'https://...' },
+  { token: '{locador}', label: 'Locador', example: 'Gestão de Frota' },
 ];
 
 export const getPublicWebBaseUrlForTemplates = (): string => {
@@ -264,7 +268,7 @@ export function formatWhatsAppTemplateText(
 
   const fullVehicle = `${brand || ''} ${model || ''}`.trim() || 'Veículo';
   const pixKey = (typeof window !== 'undefined' && window.localStorage ? localStorage.getItem('fleet_landlord_pix') : '') || '11953292570';
-  const landlordName = (typeof window !== 'undefined' && window.localStorage ? localStorage.getItem('fleet_landlord_name') : '') || '';
+  const landlordName = (typeof window !== 'undefined' && window.localStorage ? localStorage.getItem('fleet_landlord_name') : '') || 'Gestão de Frota';
 
   const templateHasTollVar = /\{pedagio\}|\{pedagio_tag\}|\{valor_pedagio\}/i.test(template);
 
@@ -314,3 +318,32 @@ export function formatWhatsAppTemplateText(
 
   return formatted;
 }
+
+export function formatBirthdayWhatsAppMessage(params: {
+  driverName: string;
+  brand?: string;
+  model?: string;
+  plate?: string;
+  birthdayDateIso?: string;
+  templateOverride?: string;
+}): string {
+  const tpl = params.templateOverride ?? getWhatsAppTemplate('aniversario');
+  return formatWhatsAppTemplateText(
+    tpl,
+    params.driverName || 'Motorista',
+    params.brand || '',
+    params.model || '',
+    params.plate || '',
+    0,
+    params.birthdayDateIso || '',
+    undefined,
+    undefined,
+    0,
+    0,
+    {
+      includeFirstOfMonthToll: false,
+      templateKey: 'aniversario',
+    }
+  );
+}
+

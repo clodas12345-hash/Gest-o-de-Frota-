@@ -48,10 +48,13 @@ import { RegisterDriverModal } from './components/RegisterDriverModal';
 import { ContractEditorModal } from './components/ContractEditorModal';
 import { generateVehiclePDF, generateVistoriaPDF, generateExecutiveMonthlyPDF, generateTermoEncerramentoPDF, generateTermoQuitacaoPDF } from './utils/pdfGenerator';
 import { getSavedContractClauses, saveContractClauses, getFullContractTextTemplate, saveFullContractTextTemplate } from './utils/contractClauses';
-import { sendAppNotification, requestNotificationPermission, scheduleVistoriaReminders, cancelVistoriaReminders, VISTORIA_REMINDER_SLOTS, isNotificationEventEnabled, schedule30DayQuitationReminder, cancel30DayQuitationReminder, scheduleCustomReminderNotification, cancelCustomReminderNotification, isLastDayOfMonth, scheduleMonthEndTollNotification, isFirstDayOfMonth, scheduleFirstOfMonthTollNotification, syncFleetScheduledNotifications, checkAndNotifyVehicleTireUpdate, checkDailyFleetTireNotifications } from './utils/notifications';
+import { sendAppNotification, requestNotificationPermission, scheduleVistoriaReminders, cancelVistoriaReminders, VISTORIA_REMINDER_SLOTS, isNotificationEventEnabled, schedule30DayQuitationReminder, cancel30DayQuitationReminder, scheduleCustomReminderNotification, cancelCustomReminderNotification, isLastDayOfMonth, scheduleMonthEndTollNotification, isFirstDayOfMonth, scheduleFirstOfMonthTollNotification, syncFleetScheduledNotifications, checkAndNotifyVehicleTireUpdate, checkDailyFleetTireNotifications, checkDailyDriverBirthdayNotifications } from './utils/notifications';
 import { generateMonthlyPaymentsForVehicle, resolveVehiclePaymentDayOfWeek, syncVehiclePaymentsOnCadastroChange } from './utils/paymentSchedule';
 import { archivePreviousDriverIfChanged, createDriverHistorySnapshot, getTodayIsoLocal, sanitizeVehicleFinesFromPreviousContracts, doesFineBelongToDriver } from './utils/driverHistory';
 import { buildContactFromVehicle, isActiveContractVehicle, syncDriverToDevicePhonebook, upsertContactInList } from './utils/agendaSync';
+import { collectDriverBirthdays } from './utils/birthdays';
+import { formatBirthdayWhatsAppMessage } from './utils/whatsappTemplates';
+import { openWhatsAppUrl } from './utils/whatsapp';
 import logoImg from './assets/logo.png';
 
 // Icons
@@ -560,8 +563,20 @@ export default function App() {
   }, [selectedMonth, selectedYear, vehicles]);
 
 
+  // Agenda State
+  const [contacts, setContacts] = useState<AgendaContact[]>(() => {
+    const saved = localStorage.getItem('fleet_contacts');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (e) {}
+    }
+    return [];
+  });
+
   const fleetScheduleSignature = useMemo(() => {
-    return vehicles
+    const vehSig = vehicles
       .map((v) => {
         const unpaidDates = (v.weeklyPayments || [])
           .filter((p) => !isWeeklyPaymentPaid(p))
@@ -577,6 +592,7 @@ export default function App() {
           v.preventiveMaintDate || '',
           v.nextVistoriaDate || '',
           v.driverCnhExpiration || '',
+          v.driverBirthDate || '',
           v.insuranceExpirationDate || v.seguroVencimento || '',
           v.tireRotationNextDate || '',
           v.tireReplacementReminderDate || '',
@@ -586,12 +602,18 @@ export default function App() {
         ].join('|');
       })
       .join(';;');
-  }, [vehicles]);
+    const contactBdaySig = contacts
+      .filter((c) => c.birthDate)
+      .map((c) => `${c.id}:${c.name}:${c.birthDate}:${c.activeVehiclePlate || ''}`)
+      .join('|');
+    return `${vehSig}##${contactBdaySig}`;
+  }, [vehicles, contacts]);
 
   React.useEffect(() => {
     requestNotificationPermission().then((granted) => {
       if (!granted) return;
-      syncFleetScheduledNotifications(vehicles);
+      syncFleetScheduledNotifications(vehicles, contacts);
+      checkDailyDriverBirthdayNotifications(vehicles, contacts);
     });
   }, [fleetScheduleSignature]);
 
@@ -722,6 +744,7 @@ export default function App() {
           }
         });
         checkDailyFleetTireNotifications(vehicles);
+        checkDailyDriverBirthdayNotifications(vehicles, contacts);
       }
 
       // Agendamento automático e catch-up após 09h no último dia do mês e todo dia 01 para cobrança de pedágio/tag
@@ -834,17 +857,33 @@ export default function App() {
     }
   };
 
-  // Agenda State
-  const [contacts, setContacts] = useState<AgendaContact[]>(() => {
-    const saved = localStorage.getItem('fleet_contacts');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {}
+  const [dismissedBirthdayKeys, setDismissedBirthdayKeys] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem('fleet_dismissed_birthdays_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
     }
-    return [];
   });
+
+  const handleDismissBirthdayAlert = (driverKey: string, nextBirthdayIso: string) => {
+    const key = `${driverKey}:${nextBirthdayIso}`;
+    setDismissedBirthdayKeys((prev) => {
+      const next = { ...prev, [key]: true };
+      try {
+        localStorage.setItem('fleet_dismissed_birthdays_v1', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const upcomingBirthdayAlerts = useMemo(() => {
+    return collectDriverBirthdays(vehicles, contacts).filter((b) => {
+      if (b.daysUntilBirthday !== 1 && b.daysUntilBirthday !== 0) return false;
+      const dismissKey = `${b.driverKey}:${b.nextBirthdayIso}`;
+      return !dismissedBirthdayKeys[dismissKey];
+    });
+  }, [vehicles, contacts, dismissedBirthdayKeys]);
 
   // Finalized Contracts Folder State
   const [finalizedContracts, setFinalizedContracts] = useState<FinalizedContract[]>(() => {
@@ -1061,6 +1100,7 @@ export default function App() {
         contact.cnh || '',
         contact.email || '',
         contact.address || '',
+        contact.birthDate || '',
         v.plate || '',
       ].join('|');
 
@@ -2740,6 +2780,7 @@ export default function App() {
         tenantEmail: targetVehicle.tenantEmail,
         tenantAddress: targetVehicle.tenantAddress,
         driverCnhExpiration: targetVehicle.driverCnhExpiration,
+        driverBirthDate: targetVehicle.driverBirthDate,
         driverCnhPhotoUrl: targetVehicle.driverCnhPhotoUrl,
         driverAddressProofUrl: targetVehicle.driverAddressProofUrl,
         startDate: targetVehicle.startDate,
@@ -2884,7 +2925,11 @@ export default function App() {
               (cleanP && c.phone.includes(cleanP))
           );
           if (existing) {
-            return prev.map((c) => (c.id === existing.id ? { ...c, activeVehiclePlate: undefined } : c));
+            return prev.map((c) =>
+              c.id === existing.id
+                ? { ...c, activeVehiclePlate: undefined, birthDate: targetVehicle.driverBirthDate || c.birthDate }
+                : c
+            );
           }
           return [
             {
@@ -2893,6 +2938,7 @@ export default function App() {
               phone: targetVehicle.driverPhone || '',
               region: 'Locatário',
               cnhExpiration: targetVehicle.driverCnhExpiration,
+              birthDate: targetVehicle.driverBirthDate,
               cnhPhotoUrl: targetVehicle.driverCnhPhotoUrl,
               addressProofUrl: targetVehicle.driverAddressProofUrl
             },
@@ -2961,6 +3007,7 @@ export default function App() {
         tenantEmail: '',
         tenantAddress: '',
         driverCnhExpiration: '',
+        driverBirthDate: '',
         driverCnhPhotoUrl: '',
         driverAddressProofUrl: '',
         documents: remainingDocs,
@@ -3130,6 +3177,7 @@ export default function App() {
         tenantEmail: snap.tenantEmail,
         tenantAddress: snap.tenantAddress,
         driverCnhExpiration: snap.driverCnhExpiration,
+        driverBirthDate: snap.driverBirthDate,
         driverCnhPhotoUrl: snap.driverCnhPhotoUrl,
         driverAddressProofUrl: snap.driverAddressProofUrl,
       };
@@ -3560,6 +3608,30 @@ export default function App() {
   // Agenda Handlers
   const handleSaveContact = (contact: AgendaContact) => {
     setContacts((prev) => upsertContactInList(prev, contact).next);
+    if (contact.birthDate) {
+      const cleanName = (contact.name || '').trim().toLowerCase();
+      const phoneDigits = (contact.phone || '').replace(/\D/g, '');
+      const phoneSuffix = phoneDigits.length >= 8 ? phoneDigits.slice(-8) : phoneDigits;
+      const plateUpper = (contact.activeVehiclePlate || '').trim().toUpperCase();
+      setVehicles((prevVehicles) => {
+        let changed = false;
+        const nextVehicles = prevVehicles.map((v) => {
+          if (!isActiveContractVehicle(v)) return v;
+          const vPhoneDigits = (v.driverPhone || '').replace(/\D/g, '');
+          const vSuffix = vPhoneDigits.length >= 8 ? vPhoneDigits.slice(-8) : vPhoneDigits;
+          const matchesPlate = Boolean(plateUpper && v.plate.toUpperCase() === plateUpper);
+          const matchesName = Boolean(cleanName && v.driver.trim().toLowerCase() === cleanName);
+          const matchesPhone = Boolean(phoneSuffix.length >= 8 && vSuffix === phoneSuffix);
+          if ((matchesPlate || matchesName || matchesPhone) && v.driverBirthDate !== contact.birthDate) {
+            changed = true;
+            lastUpdateTimestampRef.current[v.id] = Date.now();
+            return { ...v, driverBirthDate: contact.birthDate };
+          }
+          return v;
+        });
+        return changed ? nextVehicles : prevVehicles;
+      });
+    }
     if (contact.phone) {
       syncDriverToDevicePhonebook({
         name: contact.name,
@@ -4558,6 +4630,91 @@ export default function App() {
                 <FolderArchive className="w-4 h-4" />
                 <span>Abrir & Gerar Termo de Quitação</span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Notificação de Aniversário do Motorista (1 Dia Antes / Hoje) com Botão de Mensagem Cadastrada */}
+        {upcomingBirthdayAlerts.length > 0 && (
+          <div className="p-4 rounded-2xl border bg-gradient-to-r from-pink-950/60 via-rose-950/40 to-fuchsia-950/50 border-pink-500/45 shadow-xl shadow-pink-900/20 space-y-3" id="home-driver-birthday-banner">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-pink-500/20 text-pink-300 border border-pink-400/35 shrink-0 animate-pulse">
+                  <BellRing className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                    <span>🎂 Aniversário de Motorista</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-pink-500 text-white">
+                      {upcomingBirthdayAlerts.length}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-pink-200/85">
+                    Lembrete com 1 dia de antecedência para enviar a mensagem de felicidades cadastrada.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {upcomingBirthdayAlerts.map((bday) => (
+                <div
+                  key={`${bday.driverKey}:${bday.nextBirthdayIso}`}
+                  className="p-3 rounded-xl border bg-black/45 border-pink-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                          bday.isOneDayBefore
+                            ? 'bg-pink-500 text-white'
+                            : 'bg-emerald-500 text-slate-950'
+                        }`}
+                      >
+                        {bday.isOneDayBefore ? 'Amanhã (1 dia antes)' : 'Hoje'}
+                      </span>
+                      <span className="text-[10px] font-mono text-pink-200">
+                        {bday.nextBirthdayBr}
+                      </span>
+                    </div>
+                    <p className="text-xs font-bold text-white truncate">{bday.driverName}</p>
+                    {(bday.vehicleBrand || bday.vehiclePlate) && (
+                      <p className="text-[10px] text-gray-300 font-mono">
+                        🚗 {[bday.vehicleBrand, bday.vehicleModel].filter(Boolean).join(' ')}{bday.vehiclePlate ? ` (${bday.vehiclePlate})` : ''}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const msg = formatBirthdayWhatsAppMessage({
+                          driverName: bday.driverName,
+                          brand: bday.vehicleBrand,
+                          model: bday.vehicleModel,
+                          plate: bday.vehiclePlate,
+                          birthdayDateIso: bday.nextBirthdayIso,
+                        });
+                        openWhatsAppUrl(bday.phone, msg);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-pink-600 hover:bg-pink-500 text-white border border-pink-400/40 text-[11px] font-bold flex items-center gap-1.5 shadow-md shadow-pink-600/25 transition-all cursor-pointer"
+                      title="Abrir WhatsApp com a mensagem cadastrada de felicidades"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Enviar Msg de Felicidades</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDismissBirthdayAlert(bday.driverKey, bday.nextBirthdayIso)}
+                      className="p-1.5 rounded-xl bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white border border-white/10 transition-all cursor-pointer"
+                      title="Ocultar notificação"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         )}

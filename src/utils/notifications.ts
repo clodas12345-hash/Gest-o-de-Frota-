@@ -1,12 +1,13 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications, Weekday, Schedule } from '@capacitor/local-notifications';
-import { Vehicle, isWeeklyPaymentPaid, isWeeklyPaymentPreviousContract } from '../types';
+import { AgendaContact, Vehicle, isWeeklyPaymentPaid, isWeeklyPaymentPreviousContract } from '../types';
 import {
   getTireCategorySpec,
   getTireHealthInfo,
   getVehicleTireReplacementSummary,
   getVehicleTireRotationStatus,
 } from './tires';
+import { collectDriverBirthdays } from './birthdays';
 
 const CHANNEL_ID = 'fleet_notifications_v2';
 const PREFS_STORAGE_KEY = 'fleet_notification_preferences';
@@ -44,7 +45,8 @@ export type NotificationEventKey =
   | 'fipe_monthly_sync'
   | 'custom_reminder'
   | 'toll_monthly_reminder'
-  | 'toll_day1_reminder';
+  | 'toll_day1_reminder'
+  | 'driver_birthday_reminder';
 
 export interface NotificationOptionDefinition {
   key: NotificationEventKey;
@@ -308,6 +310,15 @@ export const NOTIFICATION_OPTIONS: NotificationOptionDefinition[] = [
     category: 'Financeiro e Pagamentos',
     sampleTitle: '🛣️ Dia 01 do Mês: Cobrar Pedágio / Tag',
     sampleBody: 'Hoje é dia 01! Lembre-se de adicionar o valor do pedágio/tag nos pagamentos e enviar a cobrança junto à semanal.'
+  },
+  {
+    key: 'driver_birthday_reminder',
+    number: 28,
+    title: 'Aniversário do Motorista (1 Dia Antes)',
+    description: 'Notificação push automática enviada 1 dia antes do aniversário do motorista para enviar felicitações.',
+    category: 'Contratos e CNH',
+    sampleTitle: '🎂 Amanhã é Aniversário de João Silva!',
+    sampleBody: 'Falta 1 dia para o aniversário do motorista (Fiat Mobi • ABC-1234). Toque para enviar a mensagem de felicidades!'
   }
 ];
 
@@ -342,7 +353,8 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: Record<NotificationEventKey, bool
   fipe_monthly_sync: true,
   custom_reminder: true,
   toll_monthly_reminder: true,
-  toll_day1_reminder: true
+  toll_day1_reminder: true,
+  driver_birthday_reminder: true
 };
 
 export function getNotificationPreferences(): Record<NotificationEventKey, boolean> {
@@ -1282,7 +1294,10 @@ let fleetSyncQueue: Promise<void> = Promise.resolve();
  * (pagamentos 1 dia antes, revisões agendadas, vistorias agendadas, contratos, CNH e seguros)
  * para que sejam disparados pontualmente mesmo com o aplicativo totalmente fechado.
  */
-export function syncFleetScheduledNotifications(vehicles: Vehicle[]): Promise<void> {
+export function syncFleetScheduledNotifications(
+  vehicles: Vehicle[],
+  contacts: AgendaContact[] = []
+): Promise<void> {
   fleetSyncQueue = fleetSyncQueue.then(async () => {
     const now = Date.now();
     const minFutureMs = now + 5000;
@@ -1315,6 +1330,7 @@ export function syncFleetScheduledNotifications(vehicles: Vehicle[]): Promise<vo
     const insuranceExpiringEnabled = isNotificationEventEnabled('insurance_expiring');
     const tireRotationEnabled = isNotificationEventEnabled('tire_rotation_alert');
     const tireWearEnabled = isNotificationEventEnabled('tire_wear_alert');
+    const birthdayReminderEnabled = isNotificationEventEnabled('driver_birthday_reminder');
 
     for (const v of vehicles) {
       const label = `${v.brand} (${v.plate})`;
@@ -1535,6 +1551,33 @@ export function syncFleetScheduledNotifications(vehicles: Vehicle[]): Promise<vo
       }
     }
 
+    if (birthdayReminderEnabled) {
+      const driverBirthdays = collectDriverBirthdays(vehicles, contacts);
+      for (const bday of driverBirthdays) {
+        const vehLabel =
+          bday.vehicleBrand || bday.vehiclePlate
+            ? ` (${[bday.vehicleBrand, bday.vehiclePlate].filter(Boolean).join(' • ')})`
+            : '';
+
+        const candidateReminders = [bday.reminderDateAt9Am, bday.nextYearReminderDateAt9Am];
+        for (const remDate of candidateReminders) {
+          const triggerMs = remDate.getTime();
+          if (triggerMs <= minFutureMs || triggerMs > maxHorizonMs) continue;
+          pushUnique(dateAlarms, {
+            id: deterministicHashId(
+              `bday:${bday.driverKey}:${formatLocalIsoDate(remDate)}`,
+              500000,
+              99999
+            ),
+            title: `🎂 Amanhã é Aniversário de ${bday.driverName}!`,
+            body: `Falta 1 dia para o aniversário de ${bday.driverName}${vehLabel} (${bday.nextBirthdayBr}). Abra o app para enviar a mensagem de felicidades!`,
+            triggerAtMillis: triggerMs,
+            repeatType: 'none',
+          });
+        }
+      }
+    }
+
     if (Capacitor.isNativePlatform()) {
       try {
         await setupNotificationChannel();
@@ -1692,4 +1735,59 @@ export async function checkDailyFleetTireNotifications(vehicles: Vehicle[]): Pro
     }
   }
 }
+
+const BIRTHDAY_NOTIFIED_STORAGE_KEY = 'fleet_driver_birthday_notified_v1';
+
+export async function checkDailyDriverBirthdayNotifications(
+  vehicles: Vehicle[],
+  contacts: AgendaContact[] = []
+): Promise<void> {
+  if (!isNotificationEventEnabled('driver_birthday_reminder')) return;
+
+  let notifiedMap: Record<string, string> = {};
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = localStorage.getItem(BIRTHDAY_NOTIFIED_STORAGE_KEY);
+      if (raw) notifiedMap = JSON.parse(raw) || {};
+    } catch {
+      notifiedMap = {};
+    }
+  }
+
+  const upcoming = collectDriverBirthdays(vehicles, contacts);
+  let updatedMap = false;
+
+  for (const bday of upcoming) {
+    if (bday.daysUntilBirthday !== 1) continue;
+    const dedupKey = `${bday.driverKey}:${bday.nextBirthdayIso}:d1`;
+    if (notifiedMap[dedupKey]) continue;
+
+    const vehLabel =
+      bday.vehicleBrand || bday.vehiclePlate
+        ? ` (${[bday.vehicleBrand, bday.vehiclePlate].filter(Boolean).join(' • ')})`
+        : '';
+
+    notifiedMap[dedupKey] = new Date().toISOString();
+    updatedMap = true;
+
+    await sendAppNotification(`🎂 Amanhã é Aniversário de ${bday.driverName}!`, {
+      body: `Falta 1 dia para o aniversário de ${bday.driverName}${vehLabel} (${bday.nextBirthdayBr}). Toque para enviar a mensagem de felicidades!`,
+      eventKey: 'driver_birthday_reminder',
+      extra: {
+        type: 'driver_birthday_reminder',
+        driverKey: bday.driverKey,
+        nextBirthdayIso: bday.nextBirthdayIso,
+      },
+    });
+  }
+
+  if (updatedMap && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      localStorage.setItem(BIRTHDAY_NOTIFIED_STORAGE_KEY, JSON.stringify(notifiedMap));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+}
+
 

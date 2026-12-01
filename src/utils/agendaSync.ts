@@ -44,6 +44,7 @@ export function buildContactFromVehicle(vehicle: Vehicle): AgendaContact | null 
     rg: vehicle.tenantRg?.trim() || undefined,
     cnh: vehicle.tenantCnh?.trim() || undefined,
     cnhExpiration: vehicle.driverCnhExpiration || undefined,
+    birthDate: vehicle.driverBirthDate || undefined,
     cnhPhotoUrl: vehicle.driverCnhPhotoUrl || undefined,
     addressProofUrl: vehicle.driverAddressProofUrl || undefined,
     email: vehicle.tenantEmail?.trim() || undefined,
@@ -71,6 +72,7 @@ function mergeAgendaContact(existing: AgendaContact, incoming: AgendaContact): {
     cnh: pick(incoming.cnh, existing.cnh),
     cnhCategory: pick(incoming.cnhCategory, existing.cnhCategory),
     cnhExpiration: pick(incoming.cnhExpiration, existing.cnhExpiration),
+    birthDate: pick(incoming.birthDate, existing.birthDate),
     cnhPhotoUrl: pick(incoming.cnhPhotoUrl, existing.cnhPhotoUrl),
     addressProofUrl: pick(incoming.addressProofUrl, existing.addressProofUrl),
     email: pick(incoming.email, existing.email),
@@ -88,6 +90,7 @@ function mergeAgendaContact(existing: AgendaContact, incoming: AgendaContact): {
     merged.cnh !== existing.cnh ||
     merged.cnhCategory !== existing.cnhCategory ||
     merged.cnhExpiration !== existing.cnhExpiration ||
+    merged.birthDate !== existing.birthDate ||
     merged.cnhPhotoUrl !== existing.cnhPhotoUrl ||
     merged.addressProofUrl !== existing.addressProofUrl ||
     merged.email !== existing.email ||

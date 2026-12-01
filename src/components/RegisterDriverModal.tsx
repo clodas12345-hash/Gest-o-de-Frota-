@@ -65,6 +65,7 @@ export const RegisterDriverModal: React.FC<RegisterDriverModalProps> = ({
   const [cnhCategory, setCnhCategory] = useState('B (Carro)');
   const [cnhNumber, setCnhNumber] = useState('');
   const [cnhExpiration, setCnhExpiration] = useState('');
+  const [birthDate, setBirthDate] = useState('');
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [region, setRegion] = useState('Locatário');
   
@@ -93,6 +94,7 @@ export const RegisterDriverModal: React.FC<RegisterDriverModalProps> = ({
           (driverToEdit.activeVehiclePlate && v.plate.toUpperCase() === driverToEdit.activeVehiclePlate.toUpperCase()) ||
           (v.driver && v.driver.toLowerCase() === driverToEdit.name.toLowerCase())
         );
+        setBirthDate(driverToEdit.birthDate || linkedVeh?.driverBirthDate || '');
         setSelectedVehicleId(linkedVeh?.id || '');
       } else {
         setName('');
@@ -102,6 +104,7 @@ export const RegisterDriverModal: React.FC<RegisterDriverModalProps> = ({
         setCnhCategory('B (Carro)');
         setCnhNumber('');
         setCnhExpiration('');
+        setBirthDate('');
         setRegion('Locatário');
         setSelectedVehicleId(preSelectedVehicleId || (vehicles[0]?.id || ''));
       }
@@ -246,6 +249,7 @@ export const RegisterDriverModal: React.FC<RegisterDriverModalProps> = ({
       cnh: cnhNumber.trim() || undefined,
       cnhCategory: cnhCategory,
       cnhExpiration: cnhExpiration || undefined,
+      birthDate: birthDate || undefined,
       region: region.trim() || 'Locatário',
       activeVehiclePlate: selectedVehicle ? selectedVehicle.plate.toUpperCase() : undefined
     };
@@ -262,7 +266,8 @@ export const RegisterDriverModal: React.FC<RegisterDriverModalProps> = ({
         tenantEmail: email.trim() || selectedVehicle.tenantEmail,
         tenantCpfCnpj: cpf.trim() || selectedVehicle.tenantCpfCnpj,
         tenantCnh: cnhNumber.trim() || selectedVehicle.tenantCnh,
-        driverCnhExpiration: cnhExpiration || selectedVehicle.driverCnhExpiration
+        driverCnhExpiration: cnhExpiration || selectedVehicle.driverCnhExpiration,
+        driverBirthDate: birthDate || selectedVehicle.driverBirthDate
       };
       onUpdateVehicle(updatedVeh);
     }
@@ -450,18 +455,33 @@ export const RegisterDriverModal: React.FC<RegisterDriverModalProps> = ({
             </div>
           </div>
 
-          {/* Vencimento CNH */}
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-gray-300 flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-blue-400" />
-              <span>Vencimento da CNH:</span>
-            </label>
-            <input
-              type="date"
-              value={cnhExpiration}
-              onChange={(e) => setCnhExpiration(e.target.value)}
-              className="w-full h-11 bg-black/50 border border-white/15 rounded-xl px-3.5 text-xs text-white focus:outline-hidden focus:border-blue-500 scheme-dark"
-            />
+          {/* Data de Nascimento e Vencimento CNH */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-gray-300 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-pink-400" />
+                <span>Data de Nascimento:</span>
+              </label>
+              <input
+                type="date"
+                value={birthDate}
+                onChange={(e) => setBirthDate(e.target.value)}
+                className="w-full h-11 bg-black/50 border border-white/15 rounded-xl px-3.5 text-xs text-white focus:outline-hidden focus:border-pink-500 scheme-dark"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-gray-300 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-blue-400" />
+                <span>Vencimento da CNH:</span>
+              </label>
+              <input
+                type="date"
+                value={cnhExpiration}
+                onChange={(e) => setCnhExpiration(e.target.value)}
+                className="w-full h-11 bg-black/50 border border-white/15 rounded-xl px-3.5 text-xs text-white focus:outline-hidden focus:border-blue-500 scheme-dark"
+              />
+            </div>
           </div>
 
           {/* Veículo Vinculado */}

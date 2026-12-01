@@ -1,8 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { AgendaContact, Vehicle } from '../types';
-import { X, Plus, Trash2, Search, MapPin, Phone, User, Save, Edit2, MessageCircle, Send, Car, Upload, CheckCircle2, Mail, Smartphone, CreditCard } from 'lucide-react';
+import { X, Plus, Trash2, Search, MapPin, Phone, User, Save, Edit2, MessageCircle, Send, Car, Upload, CheckCircle2, Mail, Smartphone, CreditCard, Calendar } from 'lucide-react';
 import { ImportContactsModal } from './ImportContactsModal';
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { getNextBirthdayInfo } from '../utils/birthdays';
+import { formatBirthdayWhatsAppMessage } from '../utils/whatsappTemplates';
+import { openWhatsAppUrl } from '../utils/whatsapp';
 const Contacts = registerPlugin<any>('Contacts');
 
 export const toTitleCase = (str: string): string => {
@@ -52,6 +55,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
   const [region, setRegion] = useState('Locatário');
   const [cpf, setCpf] = useState('');
   const [cnh, setCnh] = useState('');
+  const [birthDate, setBirthDate] = useState('');
   const [selectedVehiclePlate, setSelectedVehiclePlate] = useState('');
 
   useEffect(() => {
@@ -67,6 +71,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
         setPhone(p);
         setEmail(preFill.email || '');
         setRegion('Locatário');
+        setBirthDate('');
       } else {
         setIsAdding(false);
         setEditingId(null);
@@ -74,6 +79,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
         setPhone('');
         setEmail('');
         setRegion('');
+        setBirthDate('');
       }
     }
   }, [isOpen, preFill]);
@@ -89,7 +95,8 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
     { id: 'locacao', label: 'Disponível p/ Locação 🚗' },
     { id: 'pagamento', label: 'Lembrete de Pagamento 💰' },
     { id: 'revisao', label: 'Aviso de Revisão 🔧' },
-    { id: 'boasvindas', label: 'Boas-vindas 👋' }
+    { id: 'boasvindas', label: 'Boas-vindas 👋' },
+    { id: 'aniversario', label: 'Feliz Aniversário 🎂' }
   ];
 
   const getVehicleText = (veh: Vehicle | undefined, templateKey: string) => {
@@ -100,7 +107,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
     return `${veh.brand} ${veh.model} (Placa: ${veh.plate})`;
   };
 
-  const getMessageText = (templateKey: string, contactName: string, vehicleText: string) => {
+  const getMessageText = (templateKey: string, contactName: string, vehicleText: string, veh?: Vehicle) => {
     const firstName = contactName.trim().split(' ')[0] || '';
     switch (templateKey) {
       case 'disponivel':
@@ -113,6 +120,13 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
         return `Olá *${firstName}*! Está na hora de realizar a revisão preventiva periódica do veículo *${vehicleText}*. Por favor, nos informe o melhor horário para agendar o check-up nesta semana.`;
       case 'boasvindas':
         return `Olá *${firstName}*! Seja muito bem-vindo(a)! O seu veículo *${vehicleText}* está pronto e revisado. Desejamos uma excelente experiência. Qualquer dúvida ou suporte, conte conosco!`;
+      case 'aniversario':
+        return formatBirthdayWhatsAppMessage({
+          driverName: contactName.trim() || firstName,
+          brand: veh?.brand,
+          model: veh?.model,
+          plate: veh?.plate,
+        });
       default:
         return '';
     }
@@ -129,6 +143,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
     setRegion('Locatário');
     setCpf('');
     setCnh('');
+    setBirthDate('');
     setSelectedVehiclePlate('');
     setActiveMessageContactId(null);
   };
@@ -146,6 +161,11 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
     setRegion(contact.region || 'Locatário');
     setCpf(contact.cpfCnpj || '');
     setCnh(contact.cnh || '');
+    const linkedVeh = vehicles.find(v =>
+      (contact.activeVehiclePlate && v.plate.toUpperCase() === contact.activeVehiclePlate.toUpperCase()) ||
+      (v.driver && v.driver.trim().toLowerCase() === contact.name.trim().toLowerCase())
+    );
+    setBirthDate(contact.birthDate || linkedVeh?.driverBirthDate || '');
     setSelectedVehiclePlate(contact.activeVehiclePlate || '');
     setActiveMessageContactId(null);
   };
@@ -243,6 +263,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
       region: toTitleCase(finalRegion),
       cpfCnpj: cpf.trim() || existingEditingContact?.cpfCnpj || undefined,
       cnh: cnh.trim() || existingEditingContact?.cnh || undefined,
+      birthDate: birthDate || existingEditingContact?.birthDate || undefined,
       activeVehiclePlate: selectedVehiclePlate || undefined
     };
 
@@ -258,7 +279,8 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
           driverPhone: cleanPhone,
           tenantEmail: email.trim() || veh.tenantEmail,
           tenantCpfCnpj: cpf.trim() || veh.tenantCpfCnpj,
-          tenantCnh: cnh.trim() || veh.tenantCnh
+          tenantCnh: cnh.trim() || veh.tenantCnh,
+          driverBirthDate: birthDate || veh.driverBirthDate
         });
       }
     }
@@ -274,6 +296,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
     setRegion('Locatário');
     setCpf('');
     setCnh('');
+    setBirthDate('');
     setSelectedVehiclePlate('');
   };
 
@@ -298,7 +321,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
     const veh = vehicles.find(v => v.id === defaultVehicleId);
     const vehicleText = getVehicleText(veh, 'disponivel');
 
-    const defaultMsg = getMessageText('disponivel', contact.name, vehicleText);
+    const defaultMsg = getMessageText('disponivel', contact.name, vehicleText, veh);
     setCustomMessage(defaultMsg);
   };
 
@@ -308,7 +331,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
     const veh = vehicles.find(v => v.id === vehicleId);
     const vehicleText = getVehicleText(veh, templateKey);
     
-    const newMsg = getMessageText(templateKey, contact.name, vehicleText);
+    const newMsg = getMessageText(templateKey, contact.name, vehicleText, veh);
     setCustomMessage(newMsg);
   };
 
@@ -318,7 +341,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
     const veh = vehicles.find(v => v.id === selectedVehicleId);
     const vehicleText = getVehicleText(veh, templateKey);
     
-    const newMsg = getMessageText(templateKey, contact.name, vehicleText);
+    const newMsg = getMessageText(templateKey, contact.name, vehicleText, veh);
     setCustomMessage(newMsg);
   };
 
@@ -506,7 +529,7 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
                 />
               </div>
 
-              <div className="space-y-1 sm:col-span-2">
+              <div className="space-y-1">
                 <label className="text-gray-400 font-semibold flex items-center gap-1">
                   <Mail className="w-3 h-3" /> E-mail do Motorista
                 </label>
@@ -516,6 +539,18 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full bg-[#1e1e1e] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-hidden focus:border-emerald-500/50 text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-gray-400 font-semibold flex items-center gap-1">
+                  <Calendar className="w-3 h-3 text-pink-400" /> Data de Nascimento
+                </label>
+                <input
+                  type="date"
+                  value={birthDate}
+                  onChange={(e) => setBirthDate(e.target.value)}
+                  className="w-full bg-[#1e1e1e] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-hidden focus:border-pink-500/50 text-xs scheme-dark"
                 />
               </div>
 
@@ -601,14 +636,39 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
             </div>
           ) : (
             <div className="space-y-2 max-h-[380px] overflow-y-auto">
-              {filteredContacts.map((contact) => (
+              {filteredContacts.map((contact) => {
+                const linkedVeh = vehicles.find(v =>
+                  (contact.activeVehiclePlate && v.plate.toUpperCase() === contact.activeVehiclePlate.toUpperCase()) ||
+                  (v.driver && v.driver.trim().toLowerCase() === contact.name.trim().toLowerCase())
+                );
+                const effectiveBirthDate = contact.birthDate || linkedVeh?.driverBirthDate;
+                const bdayInfo = getNextBirthdayInfo(effectiveBirthDate);
+                const showBirthdayQuickBtn = Boolean(bdayInfo && (bdayInfo.isOneDayBefore || bdayInfo.isToday));
+
+                return (
                 <div
                   key={contact.id}
-                  className="p-3 bg-white/[0.02] border border-white/5 rounded-xl flex flex-col hover:bg-white/[0.03] transition-colors gap-3"
+                  className={`p-3 border rounded-xl flex flex-col transition-colors gap-3 ${
+                    showBirthdayQuickBtn
+                      ? 'bg-pink-500/[0.06] border-pink-500/30 hover:bg-pink-500/[0.09]'
+                      : 'bg-white/[0.02] border-white/5 hover:bg-white/[0.03]'
+                  }`}
                 >
                   <div className="flex justify-between items-start gap-3">
                     <div className="space-y-1 min-w-0">
-                      <p className="text-xs font-bold text-white truncate">{toTitleCase(contact.name)}</p>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-xs font-bold text-white truncate">{toTitleCase(contact.name)}</p>
+                        {bdayInfo?.isOneDayBefore && (
+                          <span className="px-2 py-0.5 rounded-full bg-pink-500/20 text-pink-200 border border-pink-400/40 text-[9px] font-black animate-pulse">
+                            🎂 Aniversário Amanhã ({bdayInfo.formattedDayMonthBr})
+                          </span>
+                        )}
+                        {bdayInfo?.isToday && (
+                          <span className="px-2 py-0.5 rounded-full bg-pink-600 text-white text-[9px] font-black animate-pulse">
+                            🎉 Aniversário Hoje ({bdayInfo.formattedDayMonthBr})
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-gray-400 font-mono">
                         <span className="flex items-center gap-1">
                           <Phone className="w-3 h-3 text-emerald-400 animate-pulse" />
@@ -624,6 +684,12 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
                             {contact.activeVehiclePlate}
                           </span>
                         )}
+                        {bdayInfo && (
+                          <span className="flex items-center gap-1 text-pink-300">
+                            <Calendar className="w-3 h-3 text-pink-400" />
+                            Nasc: {bdayInfo.formattedBirthDateBr}
+                          </span>
+                        )}
                         {contact.email && (
                           <span className="flex items-center gap-1">
                             <Mail className="w-3 h-3 text-emerald-400" />
@@ -633,7 +699,27 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
                       </div>
                     </div>
                     
-                    <div className="flex gap-1.5 shrink-0">
+                    <div className="flex gap-1.5 shrink-0 flex-wrap justify-end">
+                      {showBirthdayQuickBtn && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const msg = formatBirthdayWhatsAppMessage({
+                              driverName: toTitleCase(contact.name),
+                              brand: linkedVeh?.brand,
+                              model: linkedVeh?.model,
+                              plate: linkedVeh?.plate || contact.activeVehiclePlate,
+                              birthdayDateIso: bdayInfo?.nextBirthdayIso,
+                            });
+                            openWhatsAppUrl(contact.phone, msg);
+                          }}
+                          className="p-1.5 px-2 bg-pink-600 hover:bg-pink-500 text-white border border-pink-400/40 rounded-lg transition-all flex items-center gap-1 text-[10px] font-bold shadow-sm shadow-pink-600/20 cursor-pointer"
+                          title="Enviar mensagem cadastrada de Feliz Aniversário via WhatsApp"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>Felicidades</span>
+                        </button>
+                      )}
                       {/* WhatsApp Quick Message Link Button */}
                       <button
                         onClick={() => handleInitiateMessage(contact)}
@@ -744,7 +830,8 @@ export const AgendaModal: React.FC<AgendaModalProps> = ({
                   )}
 
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

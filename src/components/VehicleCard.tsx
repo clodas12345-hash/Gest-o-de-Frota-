@@ -35,10 +35,12 @@ import {
   DEFAULT_WHATSAPP_TEMPLATES,
   WhatsAppTemplateKey,
   formatWhatsAppTemplateText,
+  formatBirthdayWhatsAppMessage,
   getWhatsAppTemplate,
   saveWhatsAppTemplate,
   getPublicWebBaseUrlForTemplates
 } from '../utils/whatsappTemplates';
+import { getNextBirthdayInfo } from '../utils/birthdays';
 import { 
   Calendar, 
   User, 
@@ -2808,6 +2810,7 @@ _Enviado via sistema de gestão de frota._`;
   };
 
   const cnhStatus = getCnhStatus();
+  const driverBirthdayInfo = vehicle.driverBirthDate ? getNextBirthdayInfo(vehicle.driverBirthDate) : null;
   const vistoriaStatus = getVistoriaDaysStatus();
 
   const handleNavToAgenda = (e: React.MouseEvent) => {
@@ -2962,6 +2965,31 @@ _Enviado via sistema de gestão de frota._`;
                   <span>CNH {cnhStatus.isExpired ? 'VENCIDA' : 'EXPIRANDO'}</span>
                 </div>
               )}
+              {driverBirthdayInfo && (driverBirthdayInfo.isOneDayBefore || driverBirthdayInfo.isToday) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const msg = formatBirthdayWhatsAppMessage({
+                      driverName: vehicle.driver || 'Motorista',
+                      brand: vehicle.brand,
+                      model: vehicle.model,
+                      plate: vehicle.plate,
+                      birthdayDateIso: driverBirthdayInfo.nextBirthdayIso,
+                    });
+                    openWhatsAppUrl(vehicle.driverPhone, msg);
+                  }}
+                  className="flex items-center gap-1 text-[10px] font-bold bg-pink-500/20 text-pink-200 hover:bg-pink-500/35 border border-pink-400/40 px-2 py-0.5 rounded-md transition-all animate-pulse cursor-pointer"
+                  title="Clique para enviar a mensagem cadastrada de felicidades pelo WhatsApp"
+                >
+                  <Send className="w-3 h-3 shrink-0 text-pink-300" />
+                  <span>
+                    {driverBirthdayInfo.isOneDayBefore
+                      ? `🎂 ANIVERSÁRIO AMANHÃ (${driverBirthdayInfo.formattedDayMonthBr}) • Enviar Felicidades`
+                      : `🎉 ANIVERSÁRIO HOJE (${driverBirthdayInfo.formattedDayMonthBr}) • Enviar Felicidades`}
+                  </span>
+                </button>
+              )}
               {vehicleTireAlert ? (
                 <button
                   type="button"
@@ -3028,6 +3056,11 @@ _Enviado via sistema de gestão de frota._`;
                   </span>
                   {vehicle.driverPhone && (
                     <span className="text-[10px] text-gray-500 font-mono shrink-0">({vehicle.driverPhone})</span>
+                  )}
+                  {driverBirthdayInfo && (
+                    <span className="text-[10px] text-pink-300/90 font-mono shrink-0" title={`Data de nascimento do motorista: ${driverBirthdayInfo.formattedBirthDateBr}`}>
+                      🎂 {driverBirthdayInfo.formattedBirthDateBr}
+                    </span>
                   )}
                   {monthResolution.isPastMonth && activeMonthPeriod && activeMonthPeriod.kind !== 'active' && (
                     <span

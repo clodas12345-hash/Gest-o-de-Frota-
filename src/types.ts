@@ -110,6 +110,7 @@ export interface Vehicle {
   pendingReceipts?: PendingReceipt[];
   // New fields for Suggestions 1, 2, 6
   driverCnhExpiration?: string;
+  driverBirthDate?: string;
   driverCnhPhotoUrl?: string;
   driverAddressProofUrl?: string;
   insuranceExpirationDate?: string;
@@ -165,6 +166,7 @@ export interface DriverRentalPeriod {
   tenantEmail?: string;
   tenantAddress?: string;
   driverCnhExpiration?: string;
+  driverBirthDate?: string;
   fines?: Fine[];
   source?: 'finalized' | 'replaced';
 }
@@ -420,6 +422,7 @@ export interface AgendaContact {
   cnh?: string;
   cnhCategory?: string;
   cnhExpiration?: string;
+  birthDate?: string;
   cnhPhotoUrl?: string;
   addressProofUrl?: string;
   email?: string;

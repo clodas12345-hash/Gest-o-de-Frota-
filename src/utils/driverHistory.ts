@@ -23,6 +23,7 @@ export const DRIVER_SCOPED_FIELDS: ReadonlyArray<keyof Vehicle> = [
   'tenantEmail',
   'tenantAddress',
   'driverCnhExpiration',
+  'driverBirthDate',
   'fines',
 ];
 
@@ -104,6 +105,7 @@ export function createDriverHistorySnapshot(
     tenantEmail: vehicle.tenantEmail || '',
     tenantAddress: vehicle.tenantAddress || '',
     driverCnhExpiration: vehicle.driverCnhExpiration || '',
+    driverBirthDate: vehicle.driverBirthDate || '',
     fines: vehicle.fines ? vehicle.fines.map((f) => ({ ...f })) : [],
     source,
   };
@@ -256,6 +258,7 @@ export function resolveVehiclePeriodsForMonth(
       tenantEmail: vehicle.tenantEmail,
       tenantAddress: vehicle.tenantAddress,
       driverCnhExpiration: vehicle.driverCnhExpiration,
+      driverBirthDate: vehicle.driverBirthDate,
     };
     return {
       isPastMonth: false,
@@ -403,6 +406,7 @@ export function resolveVehiclePeriodsForMonth(
       tenantEmail: vehicle.tenantEmail,
       tenantAddress: vehicle.tenantAddress,
       driverCnhExpiration: vehicle.driverCnhExpiration,
+      driverBirthDate: vehicle.driverBirthDate,
     };
 
     periods.push({
@@ -453,6 +457,7 @@ export function buildDisplayVehicleForPeriod(
       tenantEmail: '',
       tenantAddress: '',
       driverCnhExpiration: '',
+      driverBirthDate: '',
       fines: [],
     };
   }
@@ -485,6 +490,7 @@ export function buildDisplayVehicleForPeriod(
     tenantEmail: s.tenantEmail || '',
     tenantAddress: s.tenantAddress || '',
     driverCnhExpiration: s.driverCnhExpiration || '',
+    driverBirthDate: s.driverBirthDate || '',
     fines: s.fines ? [...s.fines] : [],
   };
 }
@@ -541,6 +547,7 @@ export function applyScopedVehicleUpdate(
         tenantEmail: updatedDisplayVehicle.tenantEmail,
         tenantAddress: updatedDisplayVehicle.tenantAddress,
         driverCnhExpiration: updatedDisplayVehicle.driverCnhExpiration,
+        driverBirthDate: updatedDisplayVehicle.driverBirthDate,
         fines: updatedDisplayVehicle.fines,
       };
     });
@@ -576,6 +583,7 @@ export function applyScopedVehicleUpdate(
     tenantEmail: updatedDisplayVehicle.tenantEmail || '',
     tenantAddress: updatedDisplayVehicle.tenantAddress || '',
     driverCnhExpiration: updatedDisplayVehicle.driverCnhExpiration || '',
+    driverBirthDate: updatedDisplayVehicle.driverBirthDate || '',
     fines: updatedDisplayVehicle.fines || [],
     source: 'finalized',
   };

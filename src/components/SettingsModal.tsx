@@ -160,7 +160,7 @@ export function SettingsModal({
   // WhatsApp Message Templates Sub-Modal State
   const [isWhatsAppTemplatesOpen, setIsWhatsAppTemplatesOpen] = useState(false);
   const [waTemplates, setWaTemplates] = useState<Record<WhatsAppTemplateKey, string>>(() => getAllWhatsAppTemplates());
-  const [waCoreTab, setWaCoreTab] = useState<'pagamento' | 'atraso' | 'renovacao'>('pagamento');
+  const [waCoreTab, setWaCoreTab] = useState<'pagamento' | 'atraso' | 'renovacao' | 'aniversario'>('pagamento');
   const [waSubKey, setWaSubKey] = useState<WhatsAppTemplateKey>('lembrete');
   const [waSavedFeedback, setWaSavedFeedback] = useState<string | null>(null);
   const waTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
@@ -1484,7 +1484,7 @@ export function SettingsModal({
 
             <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
               {/* Primary Category Tabs */}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -1526,6 +1526,20 @@ export function SettingsModal({
                   }`}
                 >
                   🔄 Renovação
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWaCoreTab('aniversario');
+                    setWaSubKey('aniversario');
+                  }}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                    waCoreTab === 'aniversario'
+                      ? 'bg-pink-600 text-white border-pink-400 shadow-md shadow-pink-600/20'
+                      : 'bg-white/5 text-gray-400 hover:text-white border-white/10'
+                  }`}
+                >
+                  🎂 Aniversário
                 </button>
               </div>
 

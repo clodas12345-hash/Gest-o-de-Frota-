@@ -229,6 +229,7 @@ export function LogForms({
   const [dailyInterestRate, setDailyInterestRate] = useState<number | ''>('');
   const [tireSize, setTireSize] = useState('');
   const [driverCnhExpiration, setDriverCnhExpiration] = useState('');
+  const [driverBirthDate, setDriverBirthDate] = useState('');
   const [driverCnhPhotoUrl, setDriverCnhPhotoUrl] = useState('');
   const [driverCnhFileName, setDriverCnhFileName] = useState('');
   const [driverAddressProofUrl, setDriverAddressProofUrl] = useState('');
@@ -462,6 +463,7 @@ export function LogForms({
     if (contact.cnh) setTenantCnh(contact.cnh);
     if (contact.address) setTenantAddress(contact.address);
     if (contact.cnhExpiration) setDriverCnhExpiration(contact.cnhExpiration);
+    if (contact.birthDate) setDriverBirthDate(contact.birthDate);
     if (contact.cnhPhotoUrl) {
       setDriverCnhPhotoUrl(contact.cnhPhotoUrl);
       setDriverCnhFileName('CNH Cadastrada');
@@ -867,6 +869,7 @@ export function LogForms({
         setNextVistoriaDate(vehicleToEdit.nextVistoriaDate || '');
         setInsuranceExpirationDate(vehicleToEdit.insuranceExpirationDate || vehicleToEdit.seguroVencimento || '');
         setDriverCnhExpiration(vehicleToEdit.driverCnhExpiration || '');
+        setDriverBirthDate(vehicleToEdit.driverBirthDate || '');
         setDriverCnhPhotoUrl(vehicleToEdit.driverCnhPhotoUrl || '');
         setDriverCnhFileName(vehicleToEdit.driverCnhPhotoUrl ? 'CNH Anexada' : '');
         setDriverAddressProofUrl(vehicleToEdit.driverAddressProofUrl || '');
@@ -926,6 +929,7 @@ export function LogForms({
             setFipeDebtValue(draft.fipeDebtValue);
             setFipeRefMonth(draft.fipeRefMonth ?? '');
             setDriverCnhExpiration(draft.driverCnhExpiration ?? '');
+            setDriverBirthDate(draft.driverBirthDate ?? '');
             setDriverCnhPhotoUrl(draft.driverCnhPhotoUrl ?? '');
             setDriverCnhFileName(draft.driverCnhPhotoUrl ? 'CNH Anexada' : '');
             setDriverAddressProofUrl(draft.driverAddressProofUrl ?? '');
@@ -987,6 +991,7 @@ export function LogForms({
           setNextVistoriaDate('');
           setInsuranceExpirationDate('');
           setDriverCnhExpiration('');
+          setDriverBirthDate('');
           setDriverCnhPhotoUrl('');
           setDriverCnhFileName('');
           setDriverAddressProofUrl('');
@@ -1098,6 +1103,8 @@ export function LogForms({
         caucaoObservacoes,
         nextVistoriaDate,
         insuranceExpirationDate,
+        driverCnhExpiration,
+        driverBirthDate,
         preventiveMaintNextKm,
         extraExpenses
       };
@@ -1109,7 +1116,7 @@ export function LogForms({
     financiamento, seguro, ipva, manutencaoPreventiva, currentKm, preventiveMaintNextKm, preventiveMaintIntervalKm,
     preventiveMaintDate, fuelLevel, driver, driverPhone, tenantEmail, tenantCpfCnpj, tenantRg, tenantCnh,
     tenantAddress, fineRate, dailyInterestRate, tireSize, fipeCode, fipeValue, fipeDebtValue, fipeRefMonth,
-    caucaoValor, caucaoData, caucaoObservacoes, nextVistoriaDate, insuranceExpirationDate, extraExpenses
+    caucaoValor, caucaoData, caucaoObservacoes, nextVistoriaDate, insuranceExpirationDate, driverCnhExpiration, driverBirthDate, extraExpenses
   ]);
 
   // Handle FIPE Code change with debounce auto-fetching
@@ -1413,6 +1420,7 @@ export function LogForms({
         insuranceExpirationDate: insuranceExpirationDate || '',
         seguroVencimento: insuranceExpirationDate || '',
         driverCnhExpiration: driverCnhExpiration || '',
+        driverBirthDate: driverBirthDate || '',
         driverCnhPhotoUrl: driverCnhPhotoUrl || '',
         driverAddressProofUrl: driverAddressProofUrl || '',
         tires: (tires && tires.length > 0) ? tires : (vehicleToEdit?.tires || []),
@@ -1494,6 +1502,7 @@ export function LogForms({
             cnh: tenantCnh.trim() || existingContact.cnh,
             address: tenantAddress.trim() || existingContact.address,
             cnhExpiration: driverCnhExpiration || existingContact.cnhExpiration,
+            birthDate: driverBirthDate || existingContact.birthDate,
             cnhPhotoUrl: driverCnhPhotoUrl || existingContact.cnhPhotoUrl,
             addressProofUrl: driverAddressProofUrl || existingContact.addressProofUrl,
             activeVehiclePlate: plate.trim().toUpperCase()
@@ -1510,6 +1519,7 @@ export function LogForms({
             address: tenantAddress.trim() || undefined,
             region: 'Locatário',
             cnhExpiration: driverCnhExpiration || '',
+            birthDate: driverBirthDate || '',
             cnhPhotoUrl: driverCnhPhotoUrl || '',
             addressProofUrl: driverAddressProofUrl || '',
             activeVehiclePlate: plate.trim().toUpperCase()
@@ -2579,6 +2589,7 @@ export function LogForms({
                           if (c.cnh) setTenantCnh(c.cnh);
                           if (c.address) setTenantAddress(c.address);
                           if (c.cnhExpiration) setDriverCnhExpiration(c.cnhExpiration);
+                          if (c.birthDate) setDriverBirthDate(c.birthDate);
                           if (c.cnhPhotoUrl) {
                             setDriverCnhPhotoUrl(c.cnhPhotoUrl);
                             setDriverCnhFileName('CNH Cadastrada');
@@ -2742,16 +2753,30 @@ export function LogForms({
                 </div>
 
                 <div className="space-y-3 pt-1">
-                  <div className="space-y-1">
-                    <label className="font-semibold text-gray-400 text-xs flex items-center gap-1.5 min-h-[20px]">
-                      <Calendar className="w-3.5 h-3.5 text-blue-400" /> Vencimento da CNH
-                    </label>
-                    <input 
-                      type="date" 
-                      value={driverCnhExpiration} 
-                      onChange={e => setDriverCnhExpiration(e.target.value)}
-                      className="w-full h-10 text-xs bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-hidden focus:border-blue-500/50 focus:bg-[#1a1a1a] scheme-dark"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="font-semibold text-gray-400 text-xs flex items-center gap-1.5 min-h-[20px]">
+                        <Calendar className="w-3.5 h-3.5 text-pink-400" /> Data de Nascimento
+                      </label>
+                      <input
+                        type="date"
+                        value={driverBirthDate}
+                        onChange={e => setDriverBirthDate(e.target.value)}
+                        className="w-full h-10 text-xs bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-hidden focus:border-pink-500/50 focus:bg-[#1a1a1a] scheme-dark"
+                        id="input-driver-birthdate"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-gray-400 text-xs flex items-center gap-1.5 min-h-[20px]">
+                        <Calendar className="w-3.5 h-3.5 text-blue-400" /> Vencimento da CNH
+                      </label>
+                      <input 
+                        type="date" 
+                        value={driverCnhExpiration} 
+                        onChange={e => setDriverCnhExpiration(e.target.value)}
+                        className="w-full h-10 text-xs bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-hidden focus:border-blue-500/50 focus:bg-[#1a1a1a] scheme-dark"
+                      />
+                    </div>
                   </div>
 
                   {/* Upload de Foto / PDF da CNH, Comprovante de Endereço e Múltiplos Documentos */}
