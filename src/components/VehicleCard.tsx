@@ -3,7 +3,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 const Filesystem = registerPlugin<any>('Filesystem');
 const Share = registerPlugin<any>('Share');
 const Directory = { Cache: 'CACHE', Documents: 'DOCUMENTS', Data: 'DATA' };
-import { Vehicle, ExpenseLog, WeeklyPayment, SentPaymentMessage, Vistoria, VehicleDocument, MaintenanceLog, FuelLog, SinistroLog, PromisePayment, TireState, TireCategory, FinalizedContract, getFineAdminFee, getFineTotal, isWeeklyPaymentPaid, isWeeklyPaymentPreviousContract } from '../types';
+import { Vehicle, ExpenseLog, WeeklyPayment, SentPaymentMessage, PaymentPromiseItem, PaymentPromiseAgreement, Vistoria, VehicleDocument, MaintenanceLog, FuelLog, SinistroLog, PromisePayment, TireState, TireCategory, FinalizedContract, getFineAdminFee, getFineTotal, isWeeklyPaymentPaid, isWeeklyPaymentPreviousContract } from '../types';
 import {
   TIRE_CATEGORY_LIST,
   TIRE_CATEGORIES,
@@ -734,6 +734,318 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [jurosMoraPercentage, setJurosMoraPercentage] = useState<number>(10);
   const [jurosMoratoriosPercentage, setJurosMoratoriosPercentage] = useState<number>(1);
   const [diasAtraso, setDiasAtraso] = useState<number>(1);
+
+  // Payment Promise (Acordo / Promessa de Pagamento) State
+  const [showPaymentPromise, setShowPaymentPromise] = useState(false);
+  const [selectedPromiseKeys, setSelectedPromiseKeys] = useState<string[]>([]);
+  const [includeCustomPromiseToll, setIncludeCustomPromiseToll] = useState(false);
+  const [customPromiseTollLabel, setCustomPromiseTollLabel] = useState('Pedágio / Tag Avulso');
+  const [customPromiseTollAmount, setCustomPromiseTollAmount] = useState<number>(0);
+  const [promiseTargetDate, setPromiseTargetDate] = useState<string>(() => getLocalTodayIso());
+  const [promisePhone, setPromisePhone] = useState<string>(() => vehicle.driverPhone || '');
+  const [promiseNotes, setPromiseNotes] = useState<string>('');
+  const [promiseMsgText, setPromiseMsgText] = useState<string>('');
+  const [isPromiseMsgEdited, setIsPromiseMsgEdited] = useState<boolean>(false);
+  const [promiseError, setPromiseError] = useState<string | null>(null);
+  const [promiseSavedNotice, setPromiseSavedNotice] = useState<string | null>(null);
+
+  const formatBrDateShort = (iso?: string): string => {
+    if (!iso) return '';
+    const pts = iso.split('-');
+    return pts.length === 3 ? `${pts[2]}/${pts[1]}/${pts[0]}` : iso;
+  };
+
+  const getPromiseCatalog = () => {
+    const todayIso = getLocalTodayIso();
+    const pendingList = (vehicle.weeklyPayments || [])
+      .filter((p) => !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p))
+      .slice()
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const paymentChoices = pendingList.map((p) => ({
+      key: `pay:${p.id}`,
+      sourceId: p.id,
+      date: p.date,
+      label: `Semanal ${formatBrDateShort(p.date)}${p.isProportional ? ' (Prop.)' : ''}`,
+      amount: getWeeklyBaseFromPayment(p, vehicle),
+      isOverdue: p.date < todayIso,
+      isDueToday: p.date === todayIso,
+      hasAttachedToll: (Number(p.tollAmount) || 0) > 0,
+    }));
+
+    const paymentTollChoices = pendingList
+      .filter((p) => (Number(p.tollAmount) || 0) > 0)
+      .map((p) => ({
+        key: `ptoll:${p.id}`,
+        sourceId: p.id,
+        date: p.date,
+        label: `Pedágio / Tag (Semanal ${formatBrDateShort(p.date)})`,
+        amount: roundCurrencyVal(Number(p.tollAmount) || 0),
+      }));
+
+    const expenseTollChoices = vehicleExpenses
+      .filter((exp) => {
+        const hay = `${exp.category || ''} ${exp.description || ''}`;
+        return (
+          exp.category === 'Pedágio' ||
+          /ped[aá]gio|sem\s*parar|veloe|conectcar|\btag\b/i.test(hay)
+        );
+      })
+      .slice()
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+      .map((exp) => ({
+        key: `etoll:${exp.id}`,
+        sourceId: exp.id,
+        date: exp.date,
+        label: `${(exp.description || 'Pedágio / Tag').trim()} (${formatBrDateShort(exp.date)})`,
+        amount: roundCurrencyVal(Number(exp.cost) || 0),
+      }));
+
+    return { paymentChoices, paymentTollChoices, expenseTollChoices };
+  };
+
+  const resolveSelectedPromiseItems = (
+    keys: string[],
+    useCustomToll: boolean,
+    customLabel: string,
+    customAmt: number
+  ): PaymentPromiseItem[] => {
+    const { paymentChoices, paymentTollChoices, expenseTollChoices } = getPromiseCatalog();
+    const keySet = new Set(keys);
+    const items: PaymentPromiseItem[] = [];
+
+    for (const c of paymentChoices) {
+      if (keySet.has(c.key)) {
+        items.push({
+          id: c.key,
+          kind: 'payment',
+          label: c.label,
+          date: c.date,
+          amount: c.amount,
+          sourceId: c.sourceId,
+        });
+      }
+    }
+
+    for (const c of paymentTollChoices) {
+      if (keySet.has(c.key)) {
+        items.push({
+          id: c.key,
+          kind: 'toll',
+          label: c.label,
+          date: c.date,
+          amount: c.amount,
+          sourceId: c.sourceId,
+        });
+      }
+    }
+
+    for (const c of expenseTollChoices) {
+      if (keySet.has(c.key)) {
+        items.push({
+          id: c.key,
+          kind: 'toll',
+          label: c.label,
+          date: c.date,
+          amount: c.amount,
+          sourceId: c.sourceId,
+        });
+      }
+    }
+
+    const safeCustomAmt = roundCurrencyVal(Number(customAmt) || 0);
+    if (useCustomToll && safeCustomAmt > 0) {
+      items.push({
+        id: 'custom-toll',
+        kind: 'toll',
+        label: (customLabel || 'Pedágio / Tag Avulso').trim(),
+        amount: safeCustomAmt,
+      });
+    }
+
+    return items;
+  };
+
+  const buildPaymentPromiseWhatsAppMessage = (
+    items: PaymentPromiseItem[],
+    totalAmt: number,
+    promisedDateIso: string,
+    notesText?: string
+  ): string => {
+    const driverName = vehicle.driver || 'Locatário';
+    const fullVehicle = `${vehicle.brand || ''} ${vehicle.model || ''}`.trim() || 'Veículo';
+    const pixKey =
+      (typeof window !== 'undefined' && window.localStorage
+        ? localStorage.getItem('fleet_landlord_pix')
+        : '') || '11953292570';
+
+    const itemsLines =
+      items.length > 0
+        ? items.map((item) => `• ${item.label}: *${formatBRL(item.amount)}*`).join('\n')
+        : '• Nenhum item selecionado';
+
+    const notesBlock = notesText && notesText.trim() ? `\n📝 *Obs.:* ${notesText.trim()}` : '';
+    const dateLabel = promisedDateIso ? formatBrDateShort(promisedDateIso) : 'a combinar';
+
+    return (
+      `🤝 *ACORDO / PROMESSA DE PAGAMENTO*\n\n` +
+      `Olá, *${driverName}*! Tudo bem?\n` +
+      `Deixamos registrado e firmado abaixo a nossa *promessa de pagamento* referente ao veículo *${fullVehicle}* (Placa: *${vehicle.plate}*):\n\n` +
+      `📋 *Itens incluídos na conta:*\n` +
+      `${itemsLines}\n\n` +
+      `💰 *Valor Total Combinado:* *${formatBRL(totalAmt)}*\n` +
+      `📅 *Data Combinada do Pagamento:* *${dateLabel}*\n` +
+      `🔑 *Chave PIX:* ${pixKey}` +
+      `${notesBlock}\n\n` +
+      `Por favor, responda confirmando este combinado para firmarmos o acordo e envie o comprovante na data acertada. Agradeço pela parceria! 👍`
+    );
+  };
+
+  const syncPromiseMessageIfNotEdited = (
+    keys: string[],
+    useCustomToll: boolean,
+    customLabel: string,
+    customAmt: number,
+    promisedDateIso: string,
+    notesText: string,
+    forceUpdate: boolean = false
+  ) => {
+    if (!forceUpdate && isPromiseMsgEdited) return;
+    const items = resolveSelectedPromiseItems(keys, useCustomToll, customLabel, customAmt);
+    const total = roundCurrencyVal(items.reduce((acc, it) => acc + it.amount, 0));
+    setPromiseMsgText(buildPaymentPromiseWhatsAppMessage(items, total, promisedDateIso, notesText));
+  };
+
+  const openPaymentPromisePanel = () => {
+    const nextState = !showPaymentPromise;
+    setShowPaymentPromise(nextState);
+    setShowPaymentWhatsApp(false);
+    setShowAddPayment(false);
+    setShowMaintenanceWhatsApp(false);
+    setShowScheduleVistoria(false);
+    setShowAddVistoria(false);
+    setIsRequestingNewVistoria(false);
+    setSharingVistoria(null);
+
+    if (nextState) {
+      const { paymentChoices, paymentTollChoices } = getPromiseCatalog();
+      const urgentPayments = paymentChoices.filter((c) => c.isOverdue || c.isDueToday);
+      const initialPayments =
+        urgentPayments.length > 0 ? urgentPayments : paymentChoices.slice(0, 1);
+      const initialIds = new Set(initialPayments.map((c) => c.sourceId));
+      const initialKeys = [
+        ...initialPayments.map((c) => c.key),
+        ...paymentTollChoices.filter((t) => initialIds.has(t.sourceId)).map((t) => t.key),
+      ];
+      const todayIso = getLocalTodayIso();
+      let cleanDriverPhone = (vehicle.driverPhone || '').replace(/\D/g, '');
+      if (cleanDriverPhone.startsWith('55') && cleanDriverPhone.length >= 12) {
+        cleanDriverPhone = cleanDriverPhone.substring(2);
+      }
+
+      setSelectedPromiseKeys(initialKeys);
+      setIncludeCustomPromiseToll(false);
+      setCustomPromiseTollLabel('Pedágio / Tag Avulso');
+      setCustomPromiseTollAmount(0);
+      setPromiseTargetDate(todayIso);
+      setPromisePhone(cleanDriverPhone);
+      setPromiseNotes('');
+      setPromiseError(null);
+      setIsPromiseMsgEdited(false);
+
+      const items = resolveSelectedPromiseItems(initialKeys, false, 'Pedágio / Tag Avulso', 0);
+      const total = roundCurrencyVal(items.reduce((acc, it) => acc + it.amount, 0));
+      setPromiseMsgText(buildPaymentPromiseWhatsAppMessage(items, total, todayIso, ''));
+    }
+  };
+
+  const handleSavePaymentPromise = (sendWhatsApp: boolean) => {
+    const items = resolveSelectedPromiseItems(
+      selectedPromiseKeys,
+      includeCustomPromiseToll,
+      customPromiseTollLabel,
+      customPromiseTollAmount
+    );
+    const totalAmount = roundCurrencyVal(items.reduce((acc, it) => acc + it.amount, 0));
+
+    if (items.length === 0 || totalAmount <= 0) {
+      setPromiseError('Selecione ao menos um pagamento ou pedágio com valor para entrar na conta.');
+      return;
+    }
+    if (!promiseTargetDate) {
+      setPromiseError('Informe a data combinada para o pagamento da promessa.');
+      return;
+    }
+
+    let formattedPhone = promisePhone.replace(/\D/g, '');
+    if (sendWhatsApp) {
+      if (!formattedPhone) {
+        setPromiseError('Informe o telefone (WhatsApp) do motorista para enviar o acordo.');
+        return;
+      }
+      if (!formattedPhone.startsWith('55')) {
+        formattedPhone = '55' + formattedPhone;
+      }
+    }
+
+    const finalMsg =
+      promiseMsgText.trim() ||
+      buildPaymentPromiseWhatsAppMessage(items, totalAmount, promiseTargetDate, promiseNotes);
+
+    const newAgreement: PaymentPromiseAgreement = {
+      id: `prom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      promisedDate: promiseTargetDate,
+      createdAt: new Date().toISOString(),
+      totalAmount,
+      items,
+      notes: promiseNotes.trim() || undefined,
+      messageText: finalMsg,
+      status: 'pending',
+      sentAt: sendWhatsApp ? new Date().toISOString() : undefined,
+      phone: formattedPhone || vehicle.driverPhone || undefined,
+    };
+
+    onUpdateVehicle({
+      ...vehicle,
+      paymentPromises: [newAgreement, ...(vehicle.paymentPromises || [])],
+    });
+
+    setPromiseError(null);
+    setShowPaymentPromise(false);
+    setPromiseSavedNotice(
+      sendWhatsApp
+        ? '✅ Promessa registrada e enviada ao motorista!'
+        : '✅ Promessa de pagamento salva com sucesso!'
+    );
+    setTimeout(() => setPromiseSavedNotice(null), 3000);
+
+    if (sendWhatsApp) {
+      openWhatsAppUrl(formattedPhone, finalMsg);
+    }
+  };
+
+  const handleTogglePromiseFulfilled = (promiseId: string) => {
+    const updated = (vehicle.paymentPromises || []).map((prom) => {
+      if (prom.id !== promiseId) return prom;
+      const nextStatus: 'pending' | 'fulfilled' = prom.status === 'fulfilled' ? 'pending' : 'fulfilled';
+      return {
+        ...prom,
+        status: nextStatus,
+        fulfilledAt: nextStatus === 'fulfilled' ? new Date().toISOString() : undefined,
+      };
+    });
+    onUpdateVehicle({
+      ...vehicle,
+      paymentPromises: updated,
+    });
+  };
+
+  const handleDeletePaymentPromise = (promiseId: string) => {
+    onUpdateVehicle({
+      ...vehicle,
+      paymentPromises: (vehicle.paymentPromises || []).filter((prom) => prom.id !== promiseId),
+    });
+  };
 
   const buildPaymentWhatsAppMessage = (
     type: WhatsAppTemplateKey,
@@ -5028,12 +5340,13 @@ _Enviado via sistema de gestão de frota._`;
                   <span className="font-bold text-gray-300 flex items-center gap-1.5 uppercase tracking-wider text-[10px]">
                     <Calendar className="w-3.5 h-3.5 text-blue-400" /> Pagamentos Semanais
                   </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
                     onClick={() => {
                       const nextState = !showPaymentWhatsApp;
                       setShowPaymentWhatsApp(nextState);
+                      setShowPaymentPromise(false);
                       setShowAddPayment(false);
                       setShowMaintenanceWhatsApp(false);
                       setShowScheduleVistoria(false);
@@ -5066,6 +5379,20 @@ _Enviado via sistema de gestão de frota._`;
                     <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
                     <span>Lembrete WhatsApp</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={openPaymentPromisePanel}
+                    className={`text-[11px] font-bold flex items-center gap-1 px-2 py-0.5 rounded-md border transition-all cursor-pointer ${
+                      showPaymentPromise
+                        ? 'bg-violet-500/25 text-violet-200 border-violet-400/50'
+                        : 'bg-violet-500/10 hover:bg-violet-500/20 text-violet-300 hover:text-violet-200 border-violet-500/25'
+                    }`}
+                    title="Selecionar pagamentos e pedágios para firmar promessa de pagamento com o motorista"
+                    id={`btn-payment-promise-${vehicle.id}`}
+                  >
+                    <Clock className="w-3.5 h-3.5 text-violet-300" />
+                    <span>Promessa de Pagamento</span>
+                  </button>
                   {onOpenInterestCalculator && (
                     <button
                       type="button"
@@ -5082,6 +5409,7 @@ _Enviado via sistema de gestão de frota._`;
                       const nextState = !showAddPayment;
                       setShowAddPayment(nextState);
                       setShowPaymentWhatsApp(false);
+                      setShowPaymentPromise(false);
                       setShowMaintenanceWhatsApp(false);
                       setShowScheduleVistoria(false);
                       setShowAddVistoria(false);
@@ -5630,6 +5958,615 @@ _Enviado via sistema de gestão de frota._`;
                   </div>
                 </div>
               )}
+
+              {/* Painel: Criar Promessa de Pagamento (Selecionar pagamentos e pedágios + msg WhatsApp) */}
+              {showPaymentPromise && (() => {
+                const { paymentChoices, paymentTollChoices, expenseTollChoices } = getPromiseCatalog();
+                const allSelectableTollKeys = [
+                  ...paymentTollChoices.map((t) => t.key),
+                  ...expenseTollChoices.map((t) => t.key),
+                ];
+                const selectedItems = resolveSelectedPromiseItems(
+                  selectedPromiseKeys,
+                  includeCustomPromiseToll,
+                  customPromiseTollLabel,
+                  customPromiseTollAmount
+                );
+                const promiseTotalAmount = roundCurrencyVal(
+                  selectedItems.reduce((acc, it) => acc + it.amount, 0)
+                );
+
+                const togglePromiseKey = (key: string) => {
+                  const nextKeys = selectedPromiseKeys.includes(key)
+                    ? selectedPromiseKeys.filter((k) => k !== key)
+                    : [...selectedPromiseKeys, key];
+                  setSelectedPromiseKeys(nextKeys);
+                  setPromiseError(null);
+                  syncPromiseMessageIfNotEdited(
+                    nextKeys,
+                    includeCustomPromiseToll,
+                    customPromiseTollLabel,
+                    customPromiseTollAmount,
+                    promiseTargetDate,
+                    promiseNotes
+                  );
+                };
+
+                const selectAllPendingItems = () => {
+                  const allKeys = [
+                    ...paymentChoices.map((c) => c.key),
+                    ...allSelectableTollKeys,
+                  ];
+                  setSelectedPromiseKeys(allKeys);
+                  setPromiseError(null);
+                  syncPromiseMessageIfNotEdited(
+                    allKeys,
+                    includeCustomPromiseToll,
+                    customPromiseTollLabel,
+                    customPromiseTollAmount,
+                    promiseTargetDate,
+                    promiseNotes
+                  );
+                };
+
+                const clearAllSelectedItems = () => {
+                  setSelectedPromiseKeys([]);
+                  setIncludeCustomPromiseToll(false);
+                  setPromiseError(null);
+                  syncPromiseMessageIfNotEdited(
+                    [],
+                    false,
+                    customPromiseTollLabel,
+                    customPromiseTollAmount,
+                    promiseTargetDate,
+                    promiseNotes
+                  );
+                };
+
+                return (
+                  <div className="p-3 bg-[#150f24] rounded-xl border border-violet-500/35 space-y-3 animate-in slide-in-from-top-1 duration-150 shadow-lg text-xs">
+                    <div className="flex justify-between items-center pb-2 border-b border-violet-500/20 gap-2">
+                      <div className="flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-violet-300 shrink-0" />
+                        <span className="text-xs font-bold text-violet-200 uppercase tracking-wider">
+                          Promessa / Acordo de Pagamento
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowPaymentPromise(false)}
+                        className="text-gray-400 hover:text-white cursor-pointer"
+                        title="Fechar painel"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Ações rápidas de seleção */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                      <span className="text-gray-300 font-semibold">
+                        Selecione o que entra na conta desta promessa:
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={selectAllPendingItems}
+                          className="px-2 py-0.5 rounded bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-500/30 font-bold cursor-pointer"
+                        >
+                          Selecionar tudo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={clearAllSelectedItems}
+                          className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 font-semibold cursor-pointer"
+                        >
+                          Limpar
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 1. Pagamentos em Aberto / Previstos */}
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-violet-300 font-bold uppercase tracking-wider flex items-center gap-1.5">
+                        <Calendar className="w-3 h-3" />
+                        <span>Pagamentos Semanais em Aberto ({paymentChoices.length})</span>
+                      </label>
+                      {paymentChoices.length === 0 ? (
+                        <p className="text-[10px] text-gray-400 italic bg-black/30 rounded-lg px-2.5 py-2 border border-white/5">
+                          Nenhum pagamento semanal pendente no momento.
+                        </p>
+                      ) : (
+                        <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
+                          {paymentChoices.map((c) => {
+                            const checked = selectedPromiseKeys.includes(c.key);
+                            return (
+                              <button
+                                key={c.key}
+                                type="button"
+                                onClick={() => togglePromiseKey(c.key)}
+                                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                                  checked
+                                    ? 'bg-violet-500/20 border-violet-400/50 text-white'
+                                    : 'bg-black/40 border-white/10 text-gray-300 hover:border-white/20'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {checked ? (
+                                    <CheckSquare className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                                  ) : (
+                                    <Square className="w-3.5 h-3.5 text-gray-500 shrink-0" />
+                                  )}
+                                  <span className="text-[11px] font-semibold truncate">{c.label}</span>
+                                  {c.isOverdue ? (
+                                    <span className="text-[9px] font-bold text-rose-300 bg-rose-500/15 border border-rose-500/30 px-1.5 py-0.2 rounded shrink-0">
+                                      Atrasado
+                                    </span>
+                                  ) : c.isDueToday ? (
+                                    <span className="text-[9px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.2 rounded shrink-0">
+                                      Hoje
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9px] font-semibold text-sky-300 bg-sky-500/10 border border-sky-500/20 px-1.5 py-0.2 rounded shrink-0">
+                                      Previsto
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="font-mono font-bold text-[11px] text-emerald-300 shrink-0 tabular-nums">
+                                  {formatBRL(c.amount)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 2. Pedágios / Tag */}
+                    <div className="space-y-1.5 pt-1 border-t border-violet-500/15">
+                      <label className="text-[10px] text-amber-300 font-bold uppercase tracking-wider flex items-center gap-1.5">
+                        <Tag className="w-3 h-3" />
+                        <span>
+                          Pedágios / Tag ({paymentTollChoices.length + expenseTollChoices.length})
+                        </span>
+                      </label>
+
+                      {(paymentTollChoices.length > 0 || expenseTollChoices.length > 0) && (
+                        <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+                          {paymentTollChoices.map((t) => {
+                            const checked = selectedPromiseKeys.includes(t.key);
+                            return (
+                              <button
+                                key={t.key}
+                                type="button"
+                                onClick={() => togglePromiseKey(t.key)}
+                                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                                  checked
+                                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-100'
+                                    : 'bg-black/40 border-white/10 text-gray-300 hover:border-white/20'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {checked ? (
+                                    <CheckSquare className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                  ) : (
+                                    <Square className="w-3.5 h-3.5 text-gray-500 shrink-0" />
+                                  )}
+                                  <span className="text-[11px] font-semibold truncate">{t.label}</span>
+                                </div>
+                                <span className="font-mono font-bold text-[11px] text-amber-300 shrink-0 tabular-nums">
+                                  {formatBRL(t.amount)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                          {expenseTollChoices.map((t) => {
+                            const checked = selectedPromiseKeys.includes(t.key);
+                            return (
+                              <button
+                                key={t.key}
+                                type="button"
+                                onClick={() => togglePromiseKey(t.key)}
+                                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                                  checked
+                                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-100'
+                                    : 'bg-black/40 border-white/10 text-gray-300 hover:border-white/20'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {checked ? (
+                                    <CheckSquare className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                  ) : (
+                                    <Square className="w-3.5 h-3.5 text-gray-500 shrink-0" />
+                                  )}
+                                  <span className="text-[11px] font-semibold truncate">{t.label}</span>
+                                </div>
+                                <span className="font-mono font-bold text-[11px] text-amber-300 shrink-0 tabular-nums">
+                                  {formatBRL(t.amount)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Pedágio / Tag Avulso (caso ainda não esteja lançado nas despesas/semanal) */}
+                      <div className="flex flex-wrap items-center gap-2 bg-black/40 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextUse = !includeCustomPromiseToll;
+                            setIncludeCustomPromiseToll(nextUse);
+                            setPromiseError(null);
+                            syncPromiseMessageIfNotEdited(
+                              selectedPromiseKeys,
+                              nextUse,
+                              customPromiseTollLabel,
+                              customPromiseTollAmount,
+                              promiseTargetDate,
+                              promiseNotes
+                            );
+                          }}
+                          className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-200 cursor-pointer shrink-0"
+                        >
+                          {includeCustomPromiseToll ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-amber-300" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5 text-gray-500" />
+                          )}
+                          <span>+ Pedágio avulso:</span>
+                        </button>
+                        <input
+                          type="text"
+                          value={customPromiseTollLabel}
+                          onChange={(e) => {
+                            const nextLbl = e.target.value;
+                            setCustomPromiseTollLabel(nextLbl);
+                            syncPromiseMessageIfNotEdited(
+                              selectedPromiseKeys,
+                              includeCustomPromiseToll,
+                              nextLbl,
+                              customPromiseTollAmount,
+                              promiseTargetDate,
+                              promiseNotes
+                            );
+                          }}
+                          placeholder="Descrição do pedágio"
+                          className="flex-1 min-w-[120px] text-[11px] bg-black border border-white/15 rounded px-2 py-1 text-white focus:outline-hidden focus:border-amber-400"
+                        />
+                        <div className="w-24 shrink-0">
+                          <CurrencyInput
+                            value={customPromiseTollAmount}
+                            onChange={(val) => {
+                              const nextUse = val > 0 ? true : includeCustomPromiseToll;
+                              if (val > 0 && !includeCustomPromiseToll) {
+                                setIncludeCustomPromiseToll(true);
+                              }
+                              setCustomPromiseTollAmount(val);
+                              setPromiseError(null);
+                              syncPromiseMessageIfNotEdited(
+                                selectedPromiseKeys,
+                                nextUse,
+                                customPromiseTollLabel,
+                                val,
+                                promiseTargetDate,
+                                promiseNotes
+                              );
+                            }}
+                            placeholder="0,00"
+                            className="w-full text-[11px] bg-black border border-amber-500/35 rounded px-2 py-1 text-amber-200 font-mono focus:outline-hidden focus:border-amber-400"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Resumo do Valor Total na Conta */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-violet-500/15 border border-violet-500/30">
+                      <span className="text-[11px] text-violet-200 font-semibold">
+                        Itens selecionados na conta: <strong className="text-white">{selectedItems.length}</strong>
+                      </span>
+                      <span className="text-xs font-black text-emerald-300 font-mono tabular-nums">
+                        Total da Promessa: {formatBRL(promiseTotalAmount)}
+                      </span>
+                    </div>
+
+                    {/* Data Combinada, Telefone e Observação */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
+                          Data Combinada p/ Pagar *
+                        </label>
+                        <input
+                          type="date"
+                          value={promiseTargetDate}
+                          onChange={(e) => {
+                            const nextDate = e.target.value;
+                            setPromiseTargetDate(nextDate);
+                            setPromiseError(null);
+                            syncPromiseMessageIfNotEdited(
+                              selectedPromiseKeys,
+                              includeCustomPromiseToll,
+                              customPromiseTollLabel,
+                              customPromiseTollAmount,
+                              nextDate,
+                              promiseNotes
+                            );
+                          }}
+                          className="w-full text-xs bg-black border border-white/15 rounded-lg px-2 py-1.5 text-white focus:outline-hidden focus:border-violet-400 font-mono scheme-dark"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
+                          Telefone (WhatsApp)
+                        </label>
+                        <div className="relative flex items-center">
+                          <span className="absolute left-2 font-mono text-[10px] text-gray-500 select-none font-semibold">
+                            +55
+                          </span>
+                          <input
+                            type="text"
+                            placeholder="11999991234"
+                            value={promisePhone}
+                            onChange={(e) => {
+                              let val = e.target.value.replace(/\D/g, '');
+                              if (val.startsWith('55') && val.length > 2) {
+                                val = val.substring(2);
+                              }
+                              setPromisePhone(val);
+                              setPromiseError(null);
+                            }}
+                            className="w-full text-xs bg-black border border-white/15 rounded-lg pl-9 pr-2 py-1.5 text-white focus:outline-hidden focus:border-violet-400 font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-[9px] text-gray-300 block mb-0.5 font-semibold uppercase tracking-wider">
+                          Observação (Opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={promiseNotes}
+                          onChange={(e) => {
+                            const nextNotes = e.target.value;
+                            setPromiseNotes(nextNotes);
+                            syncPromiseMessageIfNotEdited(
+                              selectedPromiseKeys,
+                              includeCustomPromiseToll,
+                              customPromiseTollLabel,
+                              customPromiseTollAmount,
+                              promiseTargetDate,
+                              nextNotes
+                            );
+                          }}
+                          placeholder="Ex: Pagar até 18h via PIX"
+                          className="w-full text-xs bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-white focus:outline-hidden focus:border-violet-400"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Mensagem para WhatsApp firmando a promessa */}
+                    <div>
+                      <div className="flex justify-between items-center mb-1 gap-2">
+                        <label className="text-[9px] text-violet-200 font-semibold uppercase tracking-wider">
+                          Mensagem para Firmar a Promessa (WhatsApp)
+                        </label>
+                        {isPromiseMsgEdited && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsPromiseMsgEdited(false);
+                              syncPromiseMessageIfNotEdited(
+                                selectedPromiseKeys,
+                                includeCustomPromiseToll,
+                                customPromiseTollLabel,
+                                customPromiseTollAmount,
+                                promiseTargetDate,
+                                promiseNotes,
+                                true
+                              );
+                            }}
+                            className="text-[9px] bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 px-2 py-0.5 rounded border border-violet-500/30 font-bold cursor-pointer"
+                          >
+                            ↻ Atualizar pelos itens
+                          </button>
+                        )}
+                      </div>
+                      <textarea
+                        value={promiseMsgText}
+                        onChange={(e) => {
+                          setIsPromiseMsgEdited(true);
+                          setPromiseMsgText(e.target.value);
+                        }}
+                        className="w-full text-xs bg-black border border-white/15 rounded-lg p-2.5 text-white focus:outline-hidden focus:border-violet-400 h-32 resize-none font-mono text-[11px] leading-relaxed"
+                      />
+                    </div>
+
+                    {promiseError && (
+                      <div className="text-[10px] text-rose-300 font-bold bg-rose-500/15 border border-rose-500/30 px-2.5 py-1.5 rounded-lg">
+                        {promiseError}
+                      </div>
+                    )}
+
+                    {/* Botões de Ação */}
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-violet-500/20">
+                      <button
+                        type="button"
+                        onClick={() => setShowPaymentPromise(false)}
+                        className="px-2.5 py-1.5 text-gray-400 hover:text-white text-[10px] cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSavePaymentPromise(false)}
+                        className="px-3 py-1.5 bg-violet-600/25 hover:bg-violet-600/40 text-violet-200 border border-violet-500/40 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-all"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Salvar Promessa</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSavePaymentPromise(true)}
+                        className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold text-[11px] flex items-center gap-1.5 shadow-md shadow-emerald-500/15 cursor-pointer transition-all"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Firmar e Enviar WhatsApp</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {promiseSavedNotice && (
+                <div className="text-[11px] text-emerald-300 font-bold bg-emerald-500/15 border border-emerald-500/30 px-3 py-1.5 rounded-lg text-center">
+                  {promiseSavedNotice}
+                </div>
+              )}
+
+              {/* Lista de Promessas de Pagamento Registradas */}
+              {vehicle.paymentPromises && vehicle.paymentPromises.length > 0 && (() => {
+                const todayIso = getLocalTodayIso();
+                const sortedPromises = vehicle.paymentPromises
+                  .slice()
+                  .sort((a, b) => {
+                    if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+                    return (b.promisedDate || '').localeCompare(a.promisedDate || '');
+                  });
+                const pendingCount = sortedPromises.filter((pr) => pr.status === 'pending').length;
+
+                return (
+                  <div className="p-2.5 bg-violet-950/20 border border-violet-500/25 rounded-xl space-y-2">
+                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-violet-500/15">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-violet-200 flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-violet-300" />
+                        <span>Promessas de Pagamento ({sortedPromises.length})</span>
+                      </span>
+                      {pendingCount > 0 && (
+                        <span className="text-[9px] font-bold bg-violet-500/25 text-violet-200 border border-violet-400/30 px-1.5 py-0.5 rounded">
+                          {pendingCount} pendente(s)
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {sortedPromises.map((prom) => {
+                        const isFulfilled = prom.status === 'fulfilled';
+                        const isOverdue = !isFulfilled && Boolean(prom.promisedDate) && prom.promisedDate < todayIso;
+                        const isDueToday = !isFulfilled && prom.promisedDate === todayIso;
+
+                        return (
+                          <div
+                            key={prom.id}
+                            className={`p-2 rounded-lg border space-y-1.5 ${
+                              isFulfilled
+                                ? 'bg-emerald-950/15 border-emerald-500/20'
+                                : isOverdue
+                                ? 'bg-rose-950/20 border-rose-500/30'
+                                : isDueToday
+                                ? 'bg-amber-950/20 border-amber-500/30'
+                                : 'bg-black/45 border-violet-500/20'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                {isFulfilled ? (
+                                  <span className="text-[10px] font-bold text-emerald-300">✓ Cumprida</span>
+                                ) : isOverdue ? (
+                                  <span className="text-[10px] font-bold text-rose-300">⚠️ Promessa Atrasada</span>
+                                ) : isDueToday ? (
+                                  <span className="text-[10px] font-bold text-amber-300">🔔 Combinado p/ Hoje</span>
+                                ) : (
+                                  <span className="text-[10px] font-bold text-violet-300">⏳ Pendente</span>
+                                )}
+                                <span className="text-[10px] text-gray-300 font-mono">
+                                  Para: <strong>{formatBrDateShort(prom.promisedDate)}</strong>
+                                </span>
+                                {prom.sentAt && (
+                                  <span className="text-[9px] text-emerald-300/80 font-semibold">
+                                    • Msg enviada
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-xs font-black font-mono text-white tabular-nums">
+                                {formatBRL(prom.totalAmount)}
+                              </span>
+                            </div>
+
+                            {prom.items && prom.items.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {prom.items.map((it) => (
+                                  <span
+                                    key={it.id}
+                                    className={`text-[9px] px-1.5 py-0.5 rounded border font-medium ${
+                                      it.kind === 'toll'
+                                        ? 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                                        : 'bg-white/5 border-white/10 text-gray-200'
+                                    }`}
+                                  >
+                                    {it.label}: {formatBRL(it.amount)}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {prom.notes && (
+                              <p className="text-[10px] text-gray-400 italic">Obs.: {prom.notes}</p>
+                            )}
+
+                            <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-white/5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openWhatsAppUrl(
+                                    prom.phone || vehicle.driverPhone,
+                                    prom.messageText
+                                  )
+                                }
+                                className="px-2 py-0.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 rounded text-[9px] font-bold flex items-center gap-1 cursor-pointer"
+                                title="Enviar / reenviar mensagem do acordo no WhatsApp"
+                              >
+                                <MessageCircle className="w-3 h-3" />
+                                <span>WhatsApp</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePromiseFulfilled(prom.id)}
+                                className={`px-2 py-0.5 rounded border text-[9px] font-bold flex items-center gap-1 cursor-pointer ${
+                                  isFulfilled
+                                    ? 'bg-white/5 hover:bg-white/10 text-gray-300 border-white/15'
+                                    : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border-emerald-500/35'
+                                }`}
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>{isFulfilled ? 'Reabrir' : 'Marcar Cumprida'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (onShowDeleteConfirm) {
+                                    onShowDeleteConfirm(
+                                      'Excluir Promessa?',
+                                      `Deseja realmente excluir esta promessa de pagamento de ${formatBRL(prom.totalAmount)}?`,
+                                      () => handleDeletePaymentPromise(prom.id)
+                                    );
+                                  } else {
+                                    handleDeletePaymentPromise(prom.id);
+                                  }
+                                }}
+                                className="text-gray-500 hover:text-rose-400 p-0.5 rounded cursor-pointer"
+                                title="Excluir promessa"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {showAddPayment && (
                 <div className="p-3 bg-neutral-900 rounded-lg border border-white/10 space-y-2">
