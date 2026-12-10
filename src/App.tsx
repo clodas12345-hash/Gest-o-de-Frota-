@@ -915,7 +915,7 @@ export default function App() {
 
   const upcomingBirthdayAlerts = useMemo(() => {
     return collectDriverBirthdays(vehicles, contacts).filter((b) => {
-      if (b.daysUntilBirthday !== 1 && b.daysUntilBirthday !== 0) return false;
+      if (b.daysUntilBirthday < -1 || b.daysUntilBirthday > 30) return false;
       const dismissKey = `${b.driverKey}:${b.nextBirthdayIso}`;
       return !dismissedBirthdayKeys[dismissKey];
     });
@@ -4896,12 +4896,22 @@ export default function App() {
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span
                         className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
-                          bday.isOneDayBefore
+                          bday.isToday
+                            ? 'bg-emerald-500 text-slate-950'
+                            : bday.isDayAfter
+                            ? 'bg-amber-500 text-slate-950'
+                            : bday.isOneDayBefore
                             ? 'bg-pink-500 text-white'
-                            : 'bg-emerald-500 text-slate-950'
+                            : 'bg-purple-500 text-white'
                         }`}
                       >
-                        {bday.isOneDayBefore ? 'Amanhã (1 dia antes)' : 'Hoje'}
+                        {bday.isToday
+                          ? 'Hoje'
+                          : bday.isDayAfter
+                          ? 'Dia Seguinte (Ontem)'
+                          : bday.isOneDayBefore
+                          ? 'Amanhã (1 dia antes)'
+                          : `Faltam ${bday.daysUntilBirthday} dias`}
                       </span>
                       <span className="text-[10px] font-mono text-pink-200">
                         {bday.nextBirthdayBr}

@@ -754,16 +754,18 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [promiseSavedNotice, setPromiseSavedNotice] = useState<string | null>(null);
 
   // Maintenance & KM tracking state
-  const [editLastMaintKm, setEditLastMaintKm] = useState<number>(() => vehicle.preventiveMaintLastKm || vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0);
-  const [editCurrentKm, setEditCurrentKm] = useState<number>(() => vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0);
-  const [editMaintInterval, setEditMaintInterval] = useState<number>(() => vehicle.preventiveMaintIntervalKm || 7000);
+  const [editLastMaintKm, setEditLastMaintKm] = useState<number>(() => Number(vehicle.preventiveMaintLastKm || vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0));
+  const [editCurrentKm, setEditCurrentKm] = useState<number>(() => Number(vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0));
+  const [editMaintInterval, setEditMaintInterval] = useState<number>(() => Number(vehicle.preventiveMaintIntervalKm || 7000));
+  const [editMaintDate, setEditMaintDate] = useState<string>(() => vehicle.preventiveMaintDate || new Date().toISOString().split('T')[0]);
   const [maintSaveNotice, setMaintSaveNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    setEditLastMaintKm(vehicle.preventiveMaintLastKm || vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0);
-    setEditCurrentKm(vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0);
-    setEditMaintInterval(vehicle.preventiveMaintIntervalKm || 7000);
-  }, [vehicle.preventiveMaintLastKm, vehicle.preventiveMaintCurrentKm, vehicle.currentKm, vehicle.preventiveMaintIntervalKm]);
+    setEditLastMaintKm(Number(vehicle.preventiveMaintLastKm || vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0));
+    setEditCurrentKm(Number(vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0));
+    setEditMaintInterval(Number(vehicle.preventiveMaintIntervalKm || 7000));
+    setEditMaintDate(vehicle.preventiveMaintDate || new Date().toISOString().split('T')[0]);
+  }, [vehicle.preventiveMaintLastKm, vehicle.preventiveMaintCurrentKm, vehicle.currentKm, vehicle.preventiveMaintIntervalKm, vehicle.preventiveMaintDate]);
 
   const lastKmVal = vehicle.preventiveMaintLastKm ?? vehicle.preventiveMaintCurrentKm ?? vehicle.currentKm ?? 0;
   const intervalVal = vehicle.preventiveMaintIntervalKm || 7000;
@@ -7605,13 +7607,10 @@ _Enviado via sistema de gestão de frota._`;
                         <label className="text-[10px] text-gray-300 font-semibold mb-1 block uppercase tracking-wider">
                           KM da Última Preventiva
                         </label>
-                        <input
-                          type="number"
-                          value={editLastMaintKm}
-                          onChange={(e) => setEditLastMaintKm(Number(e.target.value) || 0)}
-                          disabled={isVehicleLocked}
-                          className="w-full text-xs bg-black border border-white/20 rounded-lg px-2.5 py-2 text-white font-mono focus:outline-hidden focus:border-emerald-500 disabled:opacity-50"
-                        />
+                        <div className="text-xs bg-black/80 border border-white/20 rounded-lg px-2.5 py-2 text-white font-mono font-bold flex items-center justify-between">
+                          <span>{lastKmVal.toLocaleString('pt-BR')} KM</span>
+                          <span className="text-[9px] text-gray-400 font-normal">Fixo</span>
+                        </div>
                       </div>
                       <div>
                         <label className="text-[10px] text-gray-300 font-semibold mb-1 block uppercase tracking-wider">
@@ -7619,8 +7618,8 @@ _Enviado via sistema de gestão de frota._`;
                         </label>
                         <input
                           type="number"
-                          value={editCurrentKm}
-                          onChange={(e) => setEditCurrentKm(Number(e.target.value) || 0)}
+                          value={editCurrentKm === 0 ? '' : editCurrentKm}
+                          onChange={(e) => setEditCurrentKm(e.target.value === '' ? 0 : Number(e.target.value))}
                           disabled={isVehicleLocked}
                           className="w-full text-xs bg-black border border-white/20 rounded-lg px-2.5 py-2 text-white font-mono focus:outline-hidden focus:border-emerald-500 disabled:opacity-50"
                         />
@@ -7630,9 +7629,24 @@ _Enviado via sistema de gestão de frota._`;
                           KM Limite Pra Revisão (+7.000 KM)
                         </label>
                         <div className="text-xs bg-black/80 border border-blue-500/35 rounded-lg px-2.5 py-2 text-blue-300 font-mono font-bold flex items-center justify-between">
-                          <span>{(editLastMaintKm + 7000).toLocaleString('pt-BR')} KM</span>
+                          <span>{(lastKmVal + 7000).toLocaleString('pt-BR')} KM</span>
                           <span className="text-[9px] text-gray-400 font-normal">7 em 7 mil</span>
                         </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/5">
+                      <div>
+                        <label className="text-[10px] text-gray-300 font-semibold mb-1 block uppercase tracking-wider">
+                          Data da Preventiva
+                        </label>
+                        <input
+                          type="date"
+                          value={editMaintDate}
+                          onChange={(e) => setEditMaintDate(e.target.value)}
+                          disabled={isVehicleLocked}
+                          className="w-full text-xs bg-black border border-white/20 rounded-lg px-2.5 py-2 text-white font-mono focus:outline-hidden focus:border-emerald-500 disabled:opacity-50"
+                        />
                       </div>
                     </div>
 
@@ -7640,14 +7654,14 @@ _Enviado via sistema de gestão de frota._`;
                       <button
                         type="button"
                         onClick={() => {
-                          const nextLimit = editLastMaintKm + 7000;
+                          const nextLimit = lastKmVal + 7000;
                           onUpdateVehicle({
                             ...vehicle,
-                            preventiveMaintLastKm: editLastMaintKm,
                             preventiveMaintCurrentKm: editCurrentKm,
                             currentKm: editCurrentKm,
                             preventiveMaintIntervalKm: 7000,
                             preventiveMaintNextKm: nextLimit,
+                            preventiveMaintDate: editMaintDate,
                           });
                           setMaintSaveNotice('✅ Dados de manutenção salvos com sucesso!');
                           setTimeout(() => setMaintSaveNotice(null), 2500);

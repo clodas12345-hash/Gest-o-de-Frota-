@@ -17,9 +17,10 @@ export interface NextBirthdayResult {
   reminderOneDayBeforeIso: string;
   reminderDateAt9Am: Date;
   nextYearReminderDateAt9Am: Date;
-  daysUntilBirthday: number; // 0 = today, 1 = tomorrow (1 dia antes)
+  daysUntilBirthday: number; // 0 = today, 1 = tomorrow, -1 = yesterday (day after event)
   isOneDayBefore: boolean;
   isToday: boolean;
+  isDayAfter: boolean;
   turningAge?: number;
 }
 
@@ -135,41 +136,47 @@ export function getNextBirthdayInfo(
     0
   );
 
-  const nextBirthdayAt9 =
-    bdayThisYearMidnight.getTime() >= todayMidnight.getTime()
-      ? bdayThisYearAt9
-      : getBirthdayDateForYear(parsed.month, parsed.day, thisYear + 1);
-
-  const nextBirthdayMidnight = new Date(
-    nextBirthdayAt9.getFullYear(),
-    nextBirthdayAt9.getMonth(),
-    nextBirthdayAt9.getDate(),
-    0,
-    0,
-    0,
-    0
+  const diffDaysThisYear = Math.round(
+    (bdayThisYearMidnight.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24)
   );
 
-  const daysUntilBirthday = Math.round(
-    (nextBirthdayMidnight.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24)
-  );
+  let targetBdayAt9 = bdayThisYearAt9;
+  let diffDays = diffDaysThisYear;
 
-  const reminderDateAt9Am = new Date(nextBirthdayAt9);
+  // If this year's birthday was more than 1 day ago (diffDays < -1), use next year's birthday
+  if (diffDaysThisYear < -1) {
+    const bdayNextYearAt9 = getBirthdayDateForYear(parsed.month, parsed.day, thisYear + 1);
+    const bdayNextYearMidnight = new Date(
+      bdayNextYearAt9.getFullYear(),
+      bdayNextYearAt9.getMonth(),
+      bdayNextYearAt9.getDate(),
+      0,
+      0,
+      0,
+      0
+    );
+    targetBdayAt9 = bdayNextYearAt9;
+    diffDays = Math.round(
+      (bdayNextYearMidnight.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24)
+    );
+  }
+
+  const reminderDateAt9Am = new Date(targetBdayAt9);
   reminderDateAt9Am.setDate(reminderDateAt9Am.getDate() - 1);
   reminderDateAt9Am.setHours(9, 0, 0, 0);
 
   const followingBirthdayAt9 = getBirthdayDateForYear(
     parsed.month,
     parsed.day,
-    nextBirthdayAt9.getFullYear() + 1
+    targetBdayAt9.getFullYear() + 1
   );
   const nextYearReminderDateAt9Am = new Date(followingBirthdayAt9);
   nextYearReminderDateAt9Am.setDate(nextYearReminderDateAt9Am.getDate() - 1);
   nextYearReminderDateAt9Am.setHours(9, 0, 0, 0);
 
   const turningAge =
-    nextBirthdayAt9.getFullYear() > parsed.year
-      ? nextBirthdayAt9.getFullYear() - parsed.year
+    targetBdayAt9.getFullYear() > parsed.year
+      ? targetBdayAt9.getFullYear() - parsed.year
       : undefined;
 
   const dd = String(parsed.day).padStart(2, '0');
@@ -179,14 +186,15 @@ export function getNextBirthdayInfo(
     birthDateIso: parsed.iso,
     formattedBirthDateBr: `${dd}/${mm}/${parsed.year}`,
     formattedDayMonthBr: `${dd}/${mm}`,
-    nextBirthdayIso: formatLocalDateIso(nextBirthdayAt9),
-    nextBirthdayBr: nextBirthdayAt9.toLocaleDateString('pt-BR'),
+    nextBirthdayIso: formatLocalDateIso(targetBdayAt9),
+    nextBirthdayBr: targetBdayAt9.toLocaleDateString('pt-BR'),
     reminderOneDayBeforeIso: formatLocalDateIso(reminderDateAt9Am),
     reminderDateAt9Am,
     nextYearReminderDateAt9Am,
-    daysUntilBirthday,
-    isOneDayBefore: daysUntilBirthday === 1,
-    isToday: daysUntilBirthday === 0,
+    daysUntilBirthday: diffDays,
+    isOneDayBefore: diffDays === 1,
+    isToday: diffDays === 0,
+    isDayAfter: diffDays === -1,
     turningAge,
   };
 }
