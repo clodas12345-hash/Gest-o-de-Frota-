@@ -3595,7 +3595,7 @@ _Enviado via sistema de gestão de frota._`;
                   {vehicle.driverPhone && (
                     <span className="text-[10px] text-gray-500 font-mono shrink-0">({vehicle.driverPhone})</span>
                   )}
-                  {driverBirthdayInfo && (
+                  {driverBirthdayInfo && driverBirthdayInfo.daysUntilBirthday >= -1 && driverBirthdayInfo.daysUntilBirthday <= 30 && (
                     <span className="text-[10px] text-pink-300/90 font-mono shrink-0" title={`Data de nascimento do motorista: ${driverBirthdayInfo.formattedBirthDateBr}`}>
                       🎂 {driverBirthdayInfo.formattedBirthDateBr}
                     </span>
