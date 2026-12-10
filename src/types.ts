@@ -115,6 +115,7 @@ export interface Vehicle {
     parcelasTotais?: number;
     startDate?: string; // YYYY-MM
   }[];
+  preventiveMaintLastKm?: number;
   preventiveMaintCurrentKm?: number;
   preventiveMaintNextKm?: number;
   preventiveMaintIntervalKm?: number;

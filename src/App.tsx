@@ -672,23 +672,20 @@ export default function App() {
           const cur = v.preventiveMaintCurrentKm || v.currentKm || 0;
           const next = v.preventiveMaintNextKm || 0;
 
-          // #1 & #2 Maintenance KM Alerts (3 mil, 1 mil e Vencida)
+          // #1 & #2 Maintenance KM Alerts (< 800 KM and Vencida)
           if (next > 0) {
             const diff = next - cur;
             if (diff <= 0) {
               sendAppNotification(`🚨 MANUTENÇÃO VENCIDA: ${v.brand} (${v.plate})`, {
                 body: `O veículo atingiu ${cur.toLocaleString('pt-BR')} KM (limite era ${next.toLocaleString('pt-BR')} KM). Providencie a revisão!`,
                 eventKey: 'maint_overdue',
+                force: true,
               });
-            } else if (diff <= 1000) {
-              sendAppNotification(`⚠️ ATENÇÃO: Revisão em 1.000 KM - ${v.brand} (${v.plate})`, {
+            } else if (diff <= 800) {
+              sendAppNotification(`⚠️ ATENÇÃO: Revisão Próxima (< 800 KM) - ${v.brand} (${v.plate})`, {
                 body: `Faltam apenas ${diff.toLocaleString('pt-BR')} KM para a revisão preventiva (${next.toLocaleString('pt-BR')} KM)!`,
                 eventKey: 'maint_near',
-              });
-            } else if (diff <= 3000) {
-              sendAppNotification(`🔔 LEMBRETE: Revisão em 3.000 KM - ${v.brand} (${v.plate})`, {
-                body: `Faltam ${diff.toLocaleString('pt-BR')} KM para a próxima manutenção preventiva (${next.toLocaleString('pt-BR')} KM).`,
-                eventKey: 'maint_near',
+                force: true,
               });
             }
           }
@@ -866,12 +863,12 @@ export default function App() {
     const needyVehicles = vehicles.filter((v) => {
       const cur = v.preventiveMaintCurrentKm || v.currentKm || 0;
       const next = v.preventiveMaintNextKm || 0;
-      return next > 0 && (next - cur) <= 3000;
+      return next > 0 && (next - cur) <= 800;
     });
 
     if (needyVehicles.length === 0) {
       await sendAppNotification('🚗 Frota em Dia com Manutenção', {
-        body: 'Nenhum veículo está a menos de 3.000 KM de atingir o limite de revisão preventiva no momento.',
+        body: 'Nenhum veículo está a menos de 800 KM de atingir o limite de revisão preventiva no momento.',
         force: true,
       });
     } else {
@@ -883,14 +880,13 @@ export default function App() {
         await sendAppNotification(
           isOverdue
             ? `🚨 ALERTA: MANUTENÇÃO VENCIDA - ${v.brand} (${v.plate})`
-            : diff <= 1000
-            ? `⚠️ ATENÇÃO: Revisão em 1.000 KM - ${v.brand} (${v.plate})`
-            : `🔔 LEMBRETE: Revisão em 3.000 KM - ${v.brand} (${v.plate})`,
+            : `⚠️ ATENÇÃO: Revisão Próxima (< 800 KM) - ${v.brand} (${v.plate})`,
           {
             body: isOverdue
               ? `O veículo atingiu ${cur.toLocaleString('pt-BR')} KM (limite era ${next.toLocaleString('pt-BR')} KM). Providencie a revisão!`
               : `Atual: ${cur.toLocaleString('pt-BR')} KM. Próxima revisão: ${next.toLocaleString('pt-BR')} KM (faltam ${ diff.toLocaleString('pt-BR') } KM).`,
             eventKey: isOverdue ? 'maint_overdue' : 'maint_near',
+            force: true,
           }
         );
       }

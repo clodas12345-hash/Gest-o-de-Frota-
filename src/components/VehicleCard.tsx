@@ -734,6 +734,10 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [jurosMoraPercentage, setJurosMoraPercentage] = useState<number>(10);
   const [jurosMoratoriosPercentage, setJurosMoratoriosPercentage] = useState<number>(1);
   const [diasAtraso, setDiasAtraso] = useState<number>(1);
+  const [selectedWhatsAppPaymentIds, setSelectedWhatsAppPaymentIds] = useState<string[]>(() => {
+    const nextTarget = getNextTargetPendingPayment(vehicle);
+    return nextTarget?.id ? [nextTarget.id] : [];
+  });
 
   // Payment Promise (Acordo / Promessa de Pagamento) State
   const [showPaymentPromise, setShowPaymentPromise] = useState(false);
@@ -748,6 +752,24 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [isPromiseMsgEdited, setIsPromiseMsgEdited] = useState<boolean>(false);
   const [promiseError, setPromiseError] = useState<string | null>(null);
   const [promiseSavedNotice, setPromiseSavedNotice] = useState<string | null>(null);
+
+  // Maintenance & KM tracking state
+  const [editLastMaintKm, setEditLastMaintKm] = useState<number>(() => vehicle.preventiveMaintLastKm || vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0);
+  const [editCurrentKm, setEditCurrentKm] = useState<number>(() => vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0);
+  const [editMaintInterval, setEditMaintInterval] = useState<number>(() => vehicle.preventiveMaintIntervalKm || 7000);
+  const [maintSaveNotice, setMaintSaveNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditLastMaintKm(vehicle.preventiveMaintLastKm || vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0);
+    setEditCurrentKm(vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0);
+    setEditMaintInterval(vehicle.preventiveMaintIntervalKm || 7000);
+  }, [vehicle.preventiveMaintLastKm, vehicle.preventiveMaintCurrentKm, vehicle.currentKm, vehicle.preventiveMaintIntervalKm]);
+
+  const lastKmVal = vehicle.preventiveMaintLastKm ?? vehicle.preventiveMaintCurrentKm ?? vehicle.currentKm ?? 0;
+  const intervalVal = vehicle.preventiveMaintIntervalKm || 7000;
+  const reviewLimitKm = lastKmVal + intervalVal;
+  const activeCurrentKm = vehicle.preventiveMaintCurrentKm ?? vehicle.currentKm ?? 0;
+  const isVehicleLocked = activeCurrentKm > reviewLimitKm + 600;
 
   const formatBrDateShort = (iso?: string): string => {
     if (!iso) return '';
@@ -1047,6 +1069,32 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     });
   };
 
+  const getPendingAndOverduePaymentsForReminder = (targetVehicle: Vehicle = vehicle) => {
+    const todayIso = getLocalTodayIso();
+    const pendingPayments = (targetVehicle.weeklyPayments || [])
+      .filter((p) => !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p))
+      .slice()
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const overduePayments = pendingPayments.filter((p) => p.date < todayIso);
+    return { todayIso, pendingPayments, overduePayments };
+  };
+
+  const computeReminderDaysLate = (dateIso: string, todayIso: string): number => {
+    if (!dateIso || dateIso >= todayIso) return 1;
+    const diffMs =
+      new Date(todayIso + 'T12:00:00').getTime() - new Date(dateIso + 'T12:00:00').getTime();
+    return Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24)));
+  };
+
+  const getSelectedWhatsAppPayments = (ids: string[] = selectedWhatsAppPaymentIds): WeeklyPayment[] => {
+    if (!ids || ids.length === 0) return [];
+    const idSet = new Set(ids);
+    return (vehicle.weeklyPayments || [])
+      .filter((p) => idSet.has(p.id) && !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p))
+      .slice()
+      .sort((a, b) => a.date.localeCompare(b.date));
+  };
+
   const buildPaymentWhatsAppMessage = (
     type: WhatsAppTemplateKey,
     weeklyBaseAmt: number,
@@ -1054,7 +1102,8 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     dueDate: string,
     moraPct: number = jurosMoraPercentage,
     dailyPct: number = jurosMoratoriosPercentage,
-    daysLate: number = diasAtraso
+    daysLate: number = diasAtraso,
+    selectedPaymentsOverride?: WeeklyPayment[]
   ): string => {
     const rawTpl = getWhatsAppTemplate(type);
     const safeBase = Math.max(0, Number(weeklyBaseAmt) || 0);
@@ -1066,7 +1115,7 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     const jurosMoratorios = totalAmt * (dailyPct / 100 / daysInMonth) * daysLate;
     const calculatedJuros = type === 'atrasado_com_juros' ? jurosMora + jurosMoratorios : 0;
 
-    return formatPaymentTemplateText(
+    let formatted = formatPaymentTemplateText(
       rawTpl,
       vehicle.driver || '',
       vehicle.brand || '',
@@ -1084,12 +1133,159 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
         tollAmount: safeToll,
       }
     );
+
+    const selectedPayments =
+      selectedPaymentsOverride !== undefined
+        ? selectedPaymentsOverride
+        : getSelectedWhatsAppPayments();
+
+    if (selectedPayments.length > 1) {
+      const todayIso = getLocalTodayIso();
+      const lines = selectedPayments.map((sp) => {
+        const spBase = getWeeklyBaseFromPayment(sp, vehicle);
+        const spToll = roundCurrencyVal(Number(sp.tollAmount) || 0);
+        const statusLabel =
+          sp.date < todayIso ? 'Vencida' : sp.date === todayIso ? 'Vence Hoje' : 'Em aberto';
+        const tollPart = spToll > 0 ? ` + Pedágio ${formatBRL(spToll)}` : '';
+        return `• ${formatBrDateShort(sp.date)} (${statusLabel}): ${formatBRL(spBase)}${tollPart}`;
+      });
+      const summaryBlock = `📋 *Parcelas selecionadas (${selectedPayments.length}):*\n${lines.join('\n')}`;
+      const weeklyMarker = '💵 *Valor Semanal:*';
+      const pixMarker = '🔑 *Chave PIX:*';
+      const cutMarker = '(👉 *Caso a mensagem';
+      if (formatted.includes(weeklyMarker)) {
+        formatted = formatted.replace(weeklyMarker, `${summaryBlock}\n\n${weeklyMarker}`);
+      } else if (formatted.includes(pixMarker)) {
+        formatted = formatted.replace(pixMarker, `${summaryBlock}\n\n${pixMarker}`);
+      } else if (formatted.includes(cutMarker)) {
+        formatted = formatted.replace(cutMarker, `${summaryBlock}\n\n${cutMarker}`);
+      } else {
+        formatted = `${formatted.trimEnd()}\n\n${summaryBlock}`;
+      }
+    }
+
+    return formatted;
+  };
+
+  const applySelectedWhatsAppPayments = (
+    nextIds: string[],
+    typeOverride?: WhatsAppTemplateKey
+  ) => {
+    const activeType = typeOverride ?? paymentWhatsAppType;
+    setSelectedWhatsAppPaymentIds(nextIds);
+    const selected = getSelectedWhatsAppPayments(nextIds);
+
+    if (selected.length === 0) {
+      setCustomPaymentMsgText(
+        buildPaymentWhatsAppMessage(
+          activeType,
+          paymentWhatsAppAmount,
+          paymentWhatsAppTollAmount,
+          paymentWhatsAppDueDate,
+          jurosMoraPercentage,
+          jurosMoratoriosPercentage,
+          diasAtraso,
+          []
+        )
+      );
+      return;
+    }
+
+    const { todayIso } = getPendingAndOverduePaymentsForReminder(vehicle);
+    const sumBase = roundCurrencyVal(
+      selected.reduce((acc, p) => acc + getWeeklyBaseFromPayment(p, vehicle), 0)
+    );
+    const sumToll = roundCurrencyVal(
+      selected.reduce((acc, p) => acc + (Number(p.tollAmount) || 0), 0)
+    );
+    const firstDate = selected[0].date;
+    const nextDaysLate = computeReminderDaysLate(firstDate, todayIso);
+
+    setPaymentWhatsAppAmount(sumBase);
+    setPaymentWhatsAppTollAmount(sumToll);
+    setPaymentWhatsAppDueDate(firstDate);
+    setDiasAtraso(nextDaysLate);
+
+    setCustomPaymentMsgText(
+      buildPaymentWhatsAppMessage(
+        activeType,
+        sumBase,
+        sumToll,
+        firstDate,
+        jurosMoraPercentage,
+        jurosMoratoriosPercentage,
+        nextDaysLate,
+        selected
+      )
+    );
+  };
+
+  const openPaymentWhatsAppPanel = (forceOpen?: boolean) => {
+    const nextState = forceOpen !== undefined ? forceOpen : !showPaymentWhatsApp;
+    setShowPaymentWhatsApp(nextState);
+    setShowPaymentPromise(false);
+    setShowAddPayment(false);
+    setShowMaintenanceWhatsApp(false);
+    setShowScheduleVistoria(false);
+    setShowAddVistoria(false);
+    setIsRequestingNewVistoria(false);
+    setSharingVistoria(null);
+
+    if (nextState) {
+      const { todayIso, overduePayments } = getPendingAndOverduePaymentsForReminder(vehicle);
+      const nextTarget = getNextTargetPendingPayment(vehicle);
+      const initialTarget = nextTarget || overduePayments[0];
+      if (initialTarget?.id) {
+        const targetBaseAmt = getWeeklyBaseFromPayment(initialTarget, vehicle);
+        const targetTollAmt = roundCurrencyVal(Number(initialTarget.tollAmount) || 0);
+        const targetDueDate = initialTarget.date;
+        const nextDaysLate = computeReminderDaysLate(targetDueDate, todayIso);
+
+        setSelectedWhatsAppPaymentIds([initialTarget.id]);
+        setPaymentWhatsAppAmount(targetBaseAmt);
+        setPaymentWhatsAppTollAmount(targetTollAmt);
+        setPaymentWhatsAppDueDate(targetDueDate);
+        setDiasAtraso(nextDaysLate);
+        setCustomPaymentMsgText(
+          buildPaymentWhatsAppMessage(
+            paymentWhatsAppType,
+            targetBaseAmt,
+            targetTollAmt,
+            targetDueDate,
+            jurosMoraPercentage,
+            jurosMoratoriosPercentage,
+            nextDaysLate,
+            [initialTarget]
+          )
+        );
+      } else {
+        setSelectedWhatsAppPaymentIds([]);
+        const fallbackBase = paymentWhatsAppAmount || vehicle.valorSemanal || vehicle.valorRecebido || 0;
+        setPaymentWhatsAppAmount(fallbackBase);
+        setCustomPaymentMsgText(
+          buildPaymentWhatsAppMessage(
+            paymentWhatsAppType,
+            fallbackBase,
+            paymentWhatsAppTollAmount,
+            paymentWhatsAppDueDate,
+            jurosMoraPercentage,
+            jurosMoratoriosPercentage,
+            diasAtraso,
+            []
+          )
+        );
+      }
+    }
   };
 
   const findMatchingPendingPayment = (dueDate: string): WeeklyPayment | undefined => {
     const pendingList = (vehicle.weeklyPayments || []).filter(
       (p) => !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p)
     );
+    if (selectedWhatsAppPaymentIds.length === 1) {
+      const exactById = pendingList.find((p) => p.id === selectedWhatsAppPaymentIds[0]);
+      if (exactById) return exactById;
+    }
     if (dueDate) {
       const exact = pendingList.find((p) => p.date === dueDate || p.scheduledDate === dueDate);
       if (exact) return exact;
@@ -1108,8 +1304,24 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     const safeBase = Math.max(0, Number(baseAmt) || 0);
     const safeToll = Math.max(0, Number(tollAmt) || 0);
     const totalAmt = roundCurrencyVal(safeBase + safeToll);
-    const matchingPending = findMatchingPendingPayment(dueDate);
     const existingList = vehicle.weeklyPayments || [];
+
+    // Se várias parcelas estiverem selecionadas, apenas registra a mensagem enviada em cada parcela selecionada sem sobrescrever valores individuais
+    if (selectedWhatsAppPaymentIds.length > 1 && sentMessage) {
+      const selectedSet = new Set(selectedWhatsAppPaymentIds);
+      const updatedList = existingList.map((p) =>
+        selectedSet.has(p.id)
+          ? { ...p, sentMessages: [...(p.sentMessages || []), sentMessage] }
+          : p
+      );
+      onUpdateVehicle({
+        ...vehicle,
+        weeklyPayments: updatedList,
+      });
+      return true;
+    }
+
+    const matchingPending = findMatchingPendingPayment(dueDate);
 
     if (matchingPending) {
       const prevToll = Number(matchingPending.tollAmount) || 0;
@@ -3425,24 +3637,7 @@ _Enviado via sistema de gestão de frota._`;
                     e.stopPropagation();
                     if (!isExpanded) setIsExpanded(true);
                     setActiveTab('pagamentos');
-                    setShowPaymentWhatsApp(true);
-                    setShowAddPayment(false);
-                    const nextTarget = getNextTargetPendingPayment(vehicle);
-                    const targetBaseAmt = nextTarget
-                      ? getWeeklyBaseFromPayment(nextTarget, vehicle)
-                      : (vehicle.valorSemanal || paymentWhatsAppAmount || vehicle.valorRecebido || 0);
-                    const targetTollAmt = nextTarget ? (Number(nextTarget.tollAmount) || 0) : paymentWhatsAppTollAmount;
-                    const targetDueDate = nextTarget?.date || paymentWhatsAppDueDate;
-                    setPaymentWhatsAppAmount(targetBaseAmt);
-                    setPaymentWhatsAppTollAmount(targetTollAmt);
-                    setPaymentWhatsAppDueDate(targetDueDate);
-                    const text = buildPaymentWhatsAppMessage(
-                      paymentWhatsAppType,
-                      targetBaseAmt,
-                      targetTollAmt,
-                      targetDueDate
-                    );
-                    setCustomPaymentMsgText(text);
+                    openPaymentWhatsAppPanel(true);
                   }}
                   className="text-[10px] text-emerald-400 hover:text-white bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 px-2 py-0.5 rounded font-medium transition-all flex items-center gap-1 cursor-pointer shrink-0"
                   title="Enviar cobrança ou lembrete de pagamento via WhatsApp"
@@ -5343,35 +5538,7 @@ _Enviado via sistema de gestão de frota._`;
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
-                    onClick={() => {
-                      const nextState = !showPaymentWhatsApp;
-                      setShowPaymentWhatsApp(nextState);
-                      setShowPaymentPromise(false);
-                      setShowAddPayment(false);
-                      setShowMaintenanceWhatsApp(false);
-                      setShowScheduleVistoria(false);
-                      setShowAddVistoria(false);
-                      setIsRequestingNewVistoria(false);
-                      setSharingVistoria(null);
-                      if (nextState) {
-                        const nextTarget = getNextTargetPendingPayment(vehicle);
-                        const targetBaseAmt = nextTarget
-                          ? getWeeklyBaseFromPayment(nextTarget, vehicle)
-                          : (paymentWhatsAppAmount || vehicle.valorSemanal || vehicle.valorRecebido || 0);
-                        const targetTollAmt = nextTarget ? (Number(nextTarget.tollAmount) || 0) : paymentWhatsAppTollAmount;
-                        const targetDueDate = nextTarget?.date || paymentWhatsAppDueDate;
-                        setPaymentWhatsAppAmount(targetBaseAmt);
-                        setPaymentWhatsAppTollAmount(targetTollAmt);
-                        setPaymentWhatsAppDueDate(targetDueDate);
-                        const text = buildPaymentWhatsAppMessage(
-                          paymentWhatsAppType,
-                          targetBaseAmt,
-                          targetTollAmt,
-                          targetDueDate
-                        );
-                        setCustomPaymentMsgText(text);
-                      }
-                    }}
+                    onClick={() => openPaymentWhatsAppPanel()}
                     className="text-[11px] text-emerald-400 hover:text-emerald-300 font-bold flex items-center gap-1 px-2 py-0.5 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 rounded-md transition-all cursor-pointer"
                     title="Enviar cobrança ou lembrete de pagamento semanal via WhatsApp"
                     id={`btn-whatsapp-payment-${vehicle.id}`}
@@ -5508,6 +5675,129 @@ _Enviado via sistema de gestão de frota._`;
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
+
+                  {/* Seletor de Parcelas Vencidas (exibido quando há parcelas vencidas) */}
+                  {(() => {
+                    const { todayIso, pendingPayments, overduePayments } = getPendingAndOverduePaymentsForReminder(vehicle);
+                    if (overduePayments.length === 0) return null;
+
+                    const allOverdueIds = overduePayments.map((p) => p.id);
+                    const allOverdueSelected = allOverdueIds.every((id) =>
+                      selectedWhatsAppPaymentIds.includes(id)
+                    );
+
+                    const toggleWhatsAppPayment = (id: string) => {
+                      const nextIds = selectedWhatsAppPaymentIds.includes(id)
+                        ? selectedWhatsAppPaymentIds.filter((item) => item !== id)
+                        : [...selectedWhatsAppPaymentIds, id];
+                      applySelectedWhatsAppPayments(nextIds);
+                    };
+
+                    return (
+                      <div className="p-2.5 bg-rose-950/25 border border-rose-500/30 rounded-lg space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold text-rose-300 uppercase tracking-wider flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                            <span>
+                              Parcelas Vencidas ({overduePayments.length}) — selecione para incluir no lembrete
+                            </span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {overduePayments.length > 1 && !allOverdueSelected && (
+                              <button
+                                type="button"
+                                onClick={() => applySelectedWhatsAppPayments(allOverdueIds)}
+                                className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 border border-rose-500/35 text-[9px] font-bold cursor-pointer transition-colors"
+                              >
+                                Selecionar todas vencidas ({overduePayments.length})
+                              </button>
+                            )}
+                            {selectedWhatsAppPaymentIds.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => applySelectedWhatsAppPayments([])}
+                                className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 text-[9px] font-semibold cursor-pointer"
+                              >
+                                Limpar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+                          {pendingPayments.map((p) => {
+                            const isChecked = selectedWhatsAppPaymentIds.includes(p.id);
+                            const isOverdue = p.date < todayIso;
+                            const isDueToday = p.date === todayIso;
+                            const daysOverdue = isOverdue ? computeReminderDaysLate(p.date, todayIso) : 0;
+                            const tollVal = roundCurrencyVal(Number(p.tollAmount) || 0);
+
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => toggleWhatsAppPayment(p.id)}
+                                className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                                  isChecked
+                                    ? isOverdue
+                                      ? 'bg-rose-500/20 border-rose-400/50 text-white'
+                                      : 'bg-emerald-500/20 border-emerald-400/50 text-white'
+                                    : 'bg-black/45 border-white/10 text-gray-300 hover:border-white/25'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                                  {isChecked ? (
+                                    <CheckSquare
+                                      className={`w-3.5 h-3.5 shrink-0 ${
+                                        isOverdue ? 'text-rose-300' : 'text-emerald-300'
+                                      }`}
+                                    />
+                                  ) : (
+                                    <Square className="w-3.5 h-3.5 text-gray-500 shrink-0" />
+                                  )}
+                                  <span className="text-[11px] font-mono font-semibold whitespace-nowrap">
+                                    {formatBrDateShort(p.date)}
+                                  </span>
+                                  {isOverdue ? (
+                                    <span className="text-[9px] font-bold text-rose-300 bg-rose-500/15 border border-rose-500/30 px-1.5 py-0.2 rounded whitespace-nowrap">
+                                      Vencida ({daysOverdue}d)
+                                    </span>
+                                  ) : isDueToday ? (
+                                    <span className="text-[9px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.2 rounded whitespace-nowrap">
+                                      Vence Hoje
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9px] font-semibold text-sky-300 bg-sky-500/10 border border-sky-500/20 px-1.5 py-0.2 rounded whitespace-nowrap">
+                                      Prevista
+                                    </span>
+                                  )}
+                                  {tollVal > 0 && (
+                                    <span className="text-[9px] text-amber-300 font-medium whitespace-nowrap">
+                                      + Pedágio {formatBRL(tollVal)}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="font-mono font-bold text-[11px] text-emerald-300 shrink-0 tabular-nums">
+                                  {formatBRL(p.amount)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {selectedWhatsAppPaymentIds.length > 1 && (
+                          <div className="flex items-center justify-between text-[10px] pt-1 border-t border-rose-500/20 text-rose-200">
+                            <span>
+                              <strong>{selectedWhatsAppPaymentIds.length} parcelas</strong> selecionadas na cobrança
+                            </span>
+                            <span className="font-mono font-bold text-emerald-300">
+                              Total: {formatBRL(roundCurrencyVal(paymentWhatsAppAmount + paymentWhatsAppTollAmount))}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Type Selector Tabs */}
                   <div>
@@ -5763,27 +6053,33 @@ _Enviado via sistema de gestão de frota._`;
                         = Total: <strong className="font-mono">{formatBRL(roundCurrencyVal(paymentWhatsAppAmount + paymentWhatsAppTollAmount))}</strong>
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const changed = syncWhatsAppValuesToPendingPayment(
-                          paymentWhatsAppAmount,
-                          paymentWhatsAppTollAmount,
-                          paymentWhatsAppDueDate,
-                          true
-                        );
-                        setPaymentTemplateSavedStatus(
-                          changed
-                            ? '✅ Pedágio/Tag incluído junto à parcela semanal!'
-                            : '✅ Valor semanal + pedágio/tag já está atualizado na parcela!'
-                        );
-                        setTimeout(() => setPaymentTemplateSavedStatus(null), 2500);
-                      }}
-                      className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 font-bold text-[9px] transition-all cursor-pointer"
-                      title="Salvar este valor (Semanal + Pedágio/Tag) na parcela semanal correspondente"
-                    >
-                      Incluir na Semanal
-                    </button>
+                    {selectedWhatsAppPaymentIds.length > 1 ? (
+                      <span className="text-[9px] text-rose-200 font-semibold">
+                        {selectedWhatsAppPaymentIds.length} parcelas somadas
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const changed = syncWhatsAppValuesToPendingPayment(
+                            paymentWhatsAppAmount,
+                            paymentWhatsAppTollAmount,
+                            paymentWhatsAppDueDate,
+                            true
+                          );
+                          setPaymentTemplateSavedStatus(
+                            changed
+                              ? '✅ Pedágio/Tag incluído junto à parcela semanal!'
+                              : '✅ Valor semanal + pedágio/tag já está atualizado na parcela!'
+                          );
+                          setTimeout(() => setPaymentTemplateSavedStatus(null), 2500);
+                        }}
+                        className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 font-bold text-[9px] transition-all cursor-pointer"
+                        title="Salvar este valor (Semanal + Pedágio/Tag) na parcela semanal correspondente"
+                      >
+                        Incluir na Semanal
+                      </button>
+                    )}
                   </div>
 
                   {paymentWhatsAppType === 'atrasado_com_juros' && (
@@ -7219,6 +7515,37 @@ _Enviado via sistema de gestão de frota._`;
           {/* TAB 3: Manutenções */}
           {activeTab === 'manutencao' && (
             <div className="space-y-4 animate-in fade-in duration-150">
+              {/* Lock Banner if vehicle is locked due to overdue KM (> 600 KM past limit) */}
+              {isVehicleLocked && (
+                <div className="p-3.5 bg-rose-950/40 border border-rose-500/50 rounded-xl space-y-2.5 mb-4 shadow-lg">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-rose-300 flex items-center gap-1.5">
+                      <AlertOctagon className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>🔒 VEÍCULO TRAVADO POR KM VENCIDO (+600 KM ALÉM DO LIMITE)</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nowCur = vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0;
+                        onUpdateVehicle({
+                          ...vehicle,
+                          preventiveMaintLastKm: nowCur,
+                          preventiveMaintNextKm: nowCur + 7000,
+                          preventiveMaintIntervalKm: 7000,
+                        });
+                        alert(`✅ Revisão confirmada com sucesso! KM da última preventiva atualizado para ${nowCur.toLocaleString('pt-BR')} KM e veículo destravado.`);
+                      }}
+                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-md shadow-emerald-500/20 cursor-pointer transition-all"
+                    >
+                      <Check className="w-4 h-4" /> Confirmar Revisão & Destravar
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-rose-200 leading-relaxed">
+                    A quilometragem atual ({activeCurrentKm.toLocaleString('pt-BR')} KM) ultrapassou o limite da revisão ({reviewLimitKm.toLocaleString('pt-BR')} KM) em mais de 600 KM. A edição e alteração de dados do veículo estão totalmente bloqueadas até que a revisão seja realizada e confirmada.
+                  </p>
+                </div>
+              )}
+
               {/* Agenda de Manutenção Preventiva */}
               <div id={`agenda-section-${vehicle.id}`} className="bg-white/[0.02] p-4 rounded-xl border border-white/5 space-y-3 mb-4">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center text-xs pb-2 border-b border-white/5 gap-2">
@@ -7230,7 +7557,7 @@ _Enviado via sistema de gestão de frota._`;
                 >
                   <span className="flex flex-wrap items-center gap-1.5">
                     <Wrench className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> 
-                    <span>Agenda de Manutenção Preventiva</span>
+                    <span>Agenda de Manutenção Preventiva (De 7 em 7 Mil KM)</span>
                     {vehicle.preventiveMaintCurrentKm ? (
                       <span className="text-gray-400 text-[10px] normal-case font-mono">
                         (KM: {vehicle.preventiveMaintCurrentKm.toLocaleString('pt-BR')})
@@ -7254,6 +7581,7 @@ _Enviado via sistema de gestão de frota._`;
                       e.stopPropagation();
                       onUpdateVehicle({
                         ...vehicle,
+                        preventiveMaintLastKm: undefined,
                         preventiveMaintCurrentKm: undefined,
                         preventiveMaintNextKm: undefined,
                         preventiveMaintDate: undefined,
@@ -7270,69 +7598,72 @@ _Enviado via sistema de gestão de frota._`;
 
               {isAgendaExpanded && (
                 <div className="space-y-3 pt-1 animate-in slide-in-from-top-1 duration-150">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    {/* KM Atual */}
-                    <div className="bg-white/[0.01] p-3 rounded-xl border border-white/5 flex flex-col justify-between hover:border-white/10 transition-colors">
-                      <span className="text-[10px] text-gray-400 font-semibold mb-1">KM Atual</span>
-                      <div className="flex items-center justify-between">
-                        <span className="text-gray-500"><Gauge className="w-3.5 h-3.5" /></span>
-                        <InlineEdit
-                          value={vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0}
-                          label="KM Atual"
-                          onSave={(val) => {
-                            const newCur = Number(val) || 0;
-                            const interval = vehicle.preventiveMaintIntervalKm || 10000;
-                            const nextKm = newCur + interval;
-                            onUpdateVehicle({
-                              ...vehicle,
-                              preventiveMaintCurrentKm: newCur,
-                              preventiveMaintNextKm: nextKm
-                            });
-                          }}
-                          isCurrency={false}
+                  {/* KM da Última Preventiva, KM Atual e KM Limite (7 em 7 mil) + Botão Salvar Dados */}
+                  <div className="bg-black/40 p-3.5 rounded-xl border border-white/10 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-[10px] text-gray-300 font-semibold mb-1 block uppercase tracking-wider">
+                          KM da Última Preventiva
+                        </label>
+                        <input
+                          type="number"
+                          value={editLastMaintKm}
+                          onChange={(e) => setEditLastMaintKm(Number(e.target.value) || 0)}
+                          disabled={isVehicleLocked}
+                          className="w-full text-xs bg-black border border-white/20 rounded-lg px-2.5 py-2 text-white font-mono focus:outline-hidden focus:border-emerald-500 disabled:opacity-50"
                         />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-gray-300 font-semibold mb-1 block uppercase tracking-wider">
+                          KM Atual
+                        </label>
+                        <input
+                          type="number"
+                          value={editCurrentKm}
+                          onChange={(e) => setEditCurrentKm(Number(e.target.value) || 0)}
+                          disabled={isVehicleLocked}
+                          className="w-full text-xs bg-black border border-white/20 rounded-lg px-2.5 py-2 text-white font-mono focus:outline-hidden focus:border-emerald-500 disabled:opacity-50"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-blue-300 font-semibold mb-1 block uppercase tracking-wider">
+                          KM Limite Pra Revisão (+7.000 KM)
+                        </label>
+                        <div className="text-xs bg-black/80 border border-blue-500/35 rounded-lg px-2.5 py-2 text-blue-300 font-mono font-bold flex items-center justify-between">
+                          <span>{(editLastMaintKm + 7000).toLocaleString('pt-BR')} KM</span>
+                          <span className="text-[9px] text-gray-400 font-normal">7 em 7 mil</span>
+                        </div>
                       </div>
                     </div>
 
-                    {/* Intervalo de Revisão em KM */}
-                    <div className="bg-white/[0.01] p-3 rounded-xl border border-white/5 flex flex-col justify-between hover:border-white/10 transition-colors">
-                      <div className="flex justify-between items-center mb-1">
-                        <span className="text-[10px] text-blue-400 font-semibold">Intervalo Revisão (KM)</span>
-                        <span className="text-[9px] text-gray-500 font-mono">Ex: 10.000</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-blue-400"><Wrench className="w-3.5 h-3.5" /></span>
-                        <InlineEdit
-                          value={vehicle.preventiveMaintIntervalKm || 10000}
-                          label="Intervalo KM"
-                          onSave={(val) => {
-                            const newInterval = Number(val) || 10000;
-                            const cur = vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0;
-                            onUpdateVehicle({
-                              ...vehicle,
-                              preventiveMaintIntervalKm: newInterval,
-                              preventiveMaintNextKm: cur + newInterval
-                            });
-                          }}
-                          isCurrency={false}
-                        />
-                      </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextLimit = editLastMaintKm + 7000;
+                          onUpdateVehicle({
+                            ...vehicle,
+                            preventiveMaintLastKm: editLastMaintKm,
+                            preventiveMaintCurrentKm: editCurrentKm,
+                            currentKm: editCurrentKm,
+                            preventiveMaintIntervalKm: 7000,
+                            preventiveMaintNextKm: nextLimit,
+                          });
+                          setMaintSaveNotice('✅ Dados de manutenção salvos com sucesso!');
+                          setTimeout(() => setMaintSaveNotice(null), 2500);
+                        }}
+                        disabled={isVehicleLocked}
+                        className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-md shadow-emerald-500/20 cursor-pointer transition-all disabled:opacity-50"
+                      >
+                        <Check className="w-3.5 h-3.5" /> Salvar Dados
+                      </button>
+                      {maintSaveNotice && (
+                        <span className="text-[10px] text-emerald-300 font-bold animate-pulse">{maintSaveNotice}</span>
+                      )}
                     </div>
+                  </div>
 
-                    {/* Próximo KM */}
-                    <div className="bg-white/[0.01] p-3 rounded-xl border border-white/5 flex flex-col justify-between hover:border-white/10 transition-colors">
-                      <span className="text-[10px] text-gray-400 font-semibold mb-1">Próximo KM p/ Manut.</span>
-                      <div className="flex items-center justify-between">
-                        <span className="text-gray-500"><Wrench className="w-3.5 h-3.5" /></span>
-                        <InlineEdit
-                          value={vehicle.preventiveMaintNextKm || ((vehicle.preventiveMaintCurrentKm || vehicle.currentKm || 0) + (vehicle.preventiveMaintIntervalKm || 10000))}
-                          label="Próximo KM"
-                          onSave={(val) => handleUpdateField('preventiveMaintNextKm', val)}
-                          isCurrency={false}
-                        />
-                      </div>
-                    </div>
-
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Data de Serviço / Revisão */}
                     <div className={`p-3 rounded-xl border flex flex-col justify-between transition-colors ${
                       revCountdown && revCountdown.isWithin3Days
