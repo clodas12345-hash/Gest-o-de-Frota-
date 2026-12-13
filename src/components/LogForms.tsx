@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Vehicle, VehicleDocument, FuelLog, MaintenanceLog, ExpenseLog, AgendaContact, SinistroLog, TireState, PromisePayment, MAINTENANCE_CATEGORIES, MAINTENANCE_SCOPES, getScopesForCategory } from '../types';
+import { Vehicle, VehicleDocument, FuelLog, MaintenanceLog, ExpenseLog, AgendaContact, SinistroLog, TireState, PromisePayment, IpvaPaymentOptionsInfo, MAINTENANCE_CATEGORIES, MAINTENANCE_SCOPES, getScopesForCategory } from '../types';
 import { X, Save, AlertCircle, Users, BookOpen, Sparkles, Mic, MicOff, Calculator, Plus, Trash2, User, Phone, Search, Smartphone, Check, Upload, ExternalLink, AlertTriangle, Car, Calendar, Camera, Shield, Bell, Paperclip, Eye, FileText, Building2, FilePlus, Layers, FileCheck, Loader2, Wrench, Coins, CheckCircle2, History } from 'lucide-react';
 import { Contacts } from '@capacitor-community/contacts';
 import { Capacitor } from '@capacitor/core';
@@ -11,6 +11,11 @@ import {
   fetchFipeModels,
   fetchFipeYears,
   fetchFipeDetailBySelection,
+  getSeasonalNextYearIpvaInfo,
+  BR_STATES,
+  fetchIpvaPaymentOptions,
+  calculateIpvaPaymentBreakdown,
+  estimateIpvaValueFromFipe,
 } from '../utils/fipeService';
 import CurrencyInput from './CurrencyInput';
 import { PaymentDateConfirmModal } from './PaymentDateConfirmModal';
@@ -298,9 +303,16 @@ export function LogForms({
   const [expenseTotalVal, setExpenseTotalVal] = useState<number>(0);
   const [expenseNumParcelas, setExpenseNumParcelas] = useState<number>(10);
   const [extraExpenses, setExtraExpenses] = useState<{ id: string; label: string; value: number; parcelasPagas?: number; parcelasTotais?: number; startDate?: string; }[]>([]);
+  const ipvaSeason = getSeasonalNextYearIpvaInfo();
   const [fipeCode, setFipeCode] = useState('');
   const [fipeValue, setFipeValue] = useState<number | undefined>(undefined);
   const [fipeDebtValue, setFipeDebtValue] = useState<number | undefined>(undefined);
+  const [nextYearIpvaValue, setNextYearIpvaValue] = useState<number | undefined>(undefined);
+  const [isIpvaManual, setIsIpvaManual] = useState(false);
+  const [nextYearIpvaState, setNextYearIpvaState] = useState<string>('SP');
+  const [nextYearIpvaPaymentInfo, setNextYearIpvaPaymentInfo] = useState<IpvaPaymentOptionsInfo | undefined>(undefined);
+  const [isLoadingIpvaPayment, setIsLoadingIpvaPayment] = useState(false);
+  const [ipvaPaymentError, setIpvaPaymentError] = useState('');
   const [fipeRefMonth, setFipeRefMonth] = useState('');
   const [isFipeLoading, setIsFipeLoading] = useState(false);
   const [fipeError, setFipeError] = useState('');
@@ -642,6 +654,11 @@ export function LogForms({
     setFipeCode('');
     setFipeValue(undefined);
     setFipeDebtValue(undefined);
+    setNextYearIpvaValue(undefined);
+    setIsIpvaManual(false);
+    setNextYearIpvaState('SP');
+    setNextYearIpvaPaymentInfo(undefined);
+    setIpvaPaymentError('');
     setFipeRefMonth('');
     setFipeError('');
     setAttachedDocs([]);
@@ -882,6 +899,19 @@ export function LogForms({
         setFipeCode(vehicleToEdit.fipeCode || '');
         setFipeValue(vehicleToEdit.fipeValue);
         setFipeDebtValue(vehicleToEdit.fipeDebtValue);
+        const loadedIpva =
+          vehicleToEdit.nextYearIpvaYear === ipvaSeason.targetYear
+            ? vehicleToEdit.nextYearIpvaValue
+            : undefined;
+        setNextYearIpvaValue(loadedIpva);
+        setIsIpvaManual(Boolean(loadedIpva && loadedIpva > 0));
+        setNextYearIpvaState(vehicleToEdit.nextYearIpvaState || 'SP');
+        setNextYearIpvaPaymentInfo(
+          vehicleToEdit.nextYearIpvaPaymentInfo?.year === ipvaSeason.targetYear
+            ? vehicleToEdit.nextYearIpvaPaymentInfo
+            : undefined
+        );
+        setIpvaPaymentError('');
         setFipeRefMonth(vehicleToEdit.fipeRefMonth || '');
         setShowAddExpense(Boolean(vehicleToEdit.custoExtra && vehicleToEdit.custoExtra > 0));
       } else {
@@ -927,6 +957,18 @@ export function LogForms({
             setFipeCode(draft.fipeCode ?? '');
             setFipeValue(draft.fipeValue);
             setFipeDebtValue(draft.fipeDebtValue);
+            const draftIpva =
+              draft.nextYearIpvaYear === ipvaSeason.targetYear
+                ? draft.nextYearIpvaValue
+                : undefined;
+            setNextYearIpvaValue(draftIpva);
+            setIsIpvaManual(Boolean(draftIpva && draftIpva > 0));
+            setNextYearIpvaState(draft.nextYearIpvaState || 'SP');
+            setNextYearIpvaPaymentInfo(
+              draft.nextYearIpvaPaymentInfo?.year === ipvaSeason.targetYear
+                ? draft.nextYearIpvaPaymentInfo
+                : undefined
+            );
             setFipeRefMonth(draft.fipeRefMonth ?? '');
             setDriverCnhExpiration(draft.driverCnhExpiration ?? '');
             setDriverBirthDate(draft.driverBirthDate ?? '');
@@ -999,6 +1041,11 @@ export function LogForms({
           setFipeCode('');
           setFipeValue(undefined);
           setFipeDebtValue(undefined);
+          setNextYearIpvaValue(undefined);
+          setIsIpvaManual(false);
+          setNextYearIpvaState('SP');
+          setNextYearIpvaPaymentInfo(undefined);
+          setIpvaPaymentError('');
           setFipeRefMonth('');
         }
       }
@@ -1097,6 +1144,10 @@ export function LogForms({
         fipeCode,
         fipeValue,
         fipeDebtValue,
+        nextYearIpvaValue,
+        nextYearIpvaYear: nextYearIpvaValue !== undefined ? ipvaSeason.targetYear : undefined,
+        nextYearIpvaState,
+        nextYearIpvaPaymentInfo,
         fipeRefMonth,
         caucaoValor,
         caucaoData,
@@ -1115,7 +1166,7 @@ export function LogForms({
     startDate, endDate, initialKm, contractNumber, valorRecebido, valorSemanal, paymentDayOfWeek, autoMonthlyPayments,
     financiamento, seguro, ipva, manutencaoPreventiva, currentKm, preventiveMaintNextKm, preventiveMaintIntervalKm,
     preventiveMaintDate, fuelLevel, driver, driverPhone, tenantEmail, tenantCpfCnpj, tenantRg, tenantCnh,
-    tenantAddress, fineRate, dailyInterestRate, tireSize, fipeCode, fipeValue, fipeDebtValue, fipeRefMonth,
+    tenantAddress, fineRate, dailyInterestRate, tireSize, fipeCode, fipeValue, fipeDebtValue, nextYearIpvaValue, nextYearIpvaState, nextYearIpvaPaymentInfo, fipeRefMonth,
     caucaoValor, caucaoData, caucaoObservacoes, nextVistoriaDate, insuranceExpirationDate, driverCnhExpiration, driverBirthDate, extraExpenses
   ]);
 
@@ -1462,6 +1513,18 @@ export function LogForms({
         fipeCode: fipeCode.trim() || undefined,
         fipeValue: fipeValue ? Number(fipeValue) : undefined,
         fipeDebtValue: fipeDebtValue ? Number(fipeDebtValue) : undefined,
+        nextYearIpvaValue: ipvaSeason.isVisible
+          ? (nextYearIpvaValue ? Number(nextYearIpvaValue) : undefined)
+          : vehicleToEdit?.nextYearIpvaValue,
+        nextYearIpvaYear: ipvaSeason.isVisible
+          ? (nextYearIpvaValue ? ipvaSeason.targetYear : undefined)
+          : vehicleToEdit?.nextYearIpvaYear,
+        nextYearIpvaState: ipvaSeason.isVisible
+          ? nextYearIpvaState
+          : vehicleToEdit?.nextYearIpvaState,
+        nextYearIpvaPaymentInfo: ipvaSeason.isVisible
+          ? nextYearIpvaPaymentInfo
+          : vehicleToEdit?.nextYearIpvaPaymentInfo,
         fipeRefMonth: fipeRefMonth.trim() || undefined,
         fipeLastUpdate: fipeValue ? `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}` : vehicleToEdit?.fipeLastUpdate,
         fipeHistory: fipeValue ? (
@@ -2118,6 +2181,158 @@ export function LogForms({
                       className="w-full text-xs bg-black/40 border border-amber-500/20 rounded-lg px-2.5 py-1.5 text-amber-300 font-mono font-bold focus:outline-hidden"
                     />
                   </div>
+
+                  {/* Seasonal Next-Year IPVA (visible only in December and January) */}
+                  {ipvaSeason.isVisible && (() => {
+                    const effectiveIpva =
+                      nextYearIpvaValue && nextYearIpvaValue > 0
+                        ? nextYearIpvaValue
+                        : estimateIpvaValueFromFipe(
+                            fipeValue || 0,
+                            nextYearIpvaPaymentInfo?.stateUf || nextYearIpvaState
+                          );
+
+                    return (
+                    <div className="space-y-2 sm:col-span-2 pt-2 border-t border-white/10">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-sky-300 uppercase">
+                            Valor do IPVA {ipvaSeason.targetYear} (R$)
+                          </label>
+                          <CurrencyInput
+                            value={effectiveIpva}
+                            onChange={(val) => {
+                              setIsIpvaManual(val > 0);
+                              setNextYearIpvaValue(val);
+                            }}
+                            placeholder="0,00"
+                            className="w-full text-xs bg-black/40 border border-sky-500/20 rounded-lg px-2.5 py-1.5 text-sky-300 font-mono font-bold focus:outline-hidden"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-gray-400 uppercase">
+                            Estado (UF) p/ Pagamento IPVA
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={nextYearIpvaState}
+                              onChange={(e) => {
+                                const nextUf = e.target.value;
+                                setNextYearIpvaState(nextUf);
+                                setIpvaPaymentError('');
+                                if (!isIpvaManual && (fipeValue || 0) > 0) {
+                                  setNextYearIpvaValue(estimateIpvaValueFromFipe(fipeValue!, nextUf));
+                                }
+                              }}
+                              className="flex-1 text-xs bg-black/40 border border-sky-500/20 rounded-lg px-2 py-1.5 text-sky-200 font-bold focus:outline-hidden"
+                            >
+                              {BR_STATES.map((st) => (
+                                <option key={st.uf} value={st.uf} className="bg-gray-900 text-white">
+                                  {st.uf} - {st.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={isLoadingIpvaPayment}
+                              onClick={async () => {
+                                setIsLoadingIpvaPayment(true);
+                                setIpvaPaymentError('');
+                                try {
+                                  const info = await fetchIpvaPaymentOptions(
+                                    nextYearIpvaState,
+                                    ipvaSeason.targetYear
+                                  );
+                                  setNextYearIpvaPaymentInfo(info);
+                                  if ((!nextYearIpvaValue || nextYearIpvaValue <= 0 || !isIpvaManual) && (fipeValue || 0) > 0) {
+                                    setNextYearIpvaValue(estimateIpvaValueFromFipe(fipeValue!, nextYearIpvaState));
+                                  }
+                                } catch (err: any) {
+                                  setIpvaPaymentError(
+                                    err?.message || 'Não foi possível buscar as formas de pagamento.'
+                                  );
+                                } finally {
+                                  setIsLoadingIpvaPayment(false);
+                                }
+                              }}
+                              className="px-2.5 py-1.5 bg-sky-600/30 hover:bg-sky-600/50 text-sky-200 border border-sky-500/30 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              {isLoadingIpvaPayment ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Search className="w-3 h-3" />
+                              )}
+                              <span>{isLoadingIpvaPayment ? 'Buscando...' : 'Buscar Formas'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {ipvaPaymentError && (
+                        <div className="p-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-[10px] text-amber-300 flex items-center justify-between gap-2">
+                          <span>{ipvaPaymentError}</span>
+                          <button
+                            type="button"
+                            onClick={() => setIpvaPaymentError('')}
+                            className="text-amber-300/70 hover:text-amber-200 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+
+                      {nextYearIpvaPaymentInfo && nextYearIpvaPaymentInfo.year === ipvaSeason.targetYear && (() => {
+                        const brk = calculateIpvaPaymentBreakdown(effectiveIpva, nextYearIpvaPaymentInfo);
+                        const hasVal = effectiveIpva > 0;
+                        return (
+                          <div className="bg-black/30 border border-sky-500/20 rounded-lg p-2.5 space-y-1.5 text-[10px]">
+                            {hasVal && (
+                              <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/10">
+                                <span className="text-gray-400">
+                                  IPVA {ipvaSeason.targetYear}
+                                  {(!nextYearIpvaValue || nextYearIpvaValue <= 0) && nextYearIpvaPaymentInfo.aliquotaPercent
+                                    ? ` (estimado ${nextYearIpvaPaymentInfo.aliquotaPercent}% FIPE)`
+                                    : ''}:
+                                </span>
+                                <span className="font-mono font-bold text-white">
+                                  R$ {effectiveIpva.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            )}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-emerald-300 font-bold">
+                                À vista ({brk.cashDiscountPercent > 0 ? `${brk.cashDiscountPercent}% desc. ${nextYearIpvaPaymentInfo.stateUf}` : `sem desconto ${nextYearIpvaPaymentInfo.stateUf}`}):
+                              </span>
+                              <span className="font-mono font-bold text-emerald-400">
+                                {hasVal
+                                  ? `R$ ${brk.cashFinalValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+                                  : brk.cashDiscountPercent > 0
+                                    ? `${brk.cashDiscountPercent}% desc.`
+                                    : 'Integral'}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sky-300 font-bold">
+                                Parcelado sem juros (até {brk.maxInstallmentsNoInterest}x):
+                              </span>
+                              <span className="font-mono font-bold text-sky-200">
+                                {hasVal
+                                  ? `${brk.maxInstallmentsNoInterest}x de R$ ${brk.installmentValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+                                  : `Até ${brk.maxInstallmentsNoInterest}x`}
+                              </span>
+                            </div>
+                            {nextYearIpvaPaymentInfo.summary && (
+                              <p className="text-[9px] text-gray-400 pt-1 border-t border-white/5">
+                                {nextYearIpvaPaymentInfo.summary}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    );
+                  })()}
                 </div>
 
                 {fipeRefMonth && (
@@ -3230,13 +3445,28 @@ export function LogForms({
                         <div key={p.id} className="flex flex-col gap-1 text-xs bg-white/[0.03] p-2 rounded-lg border border-white/5">
                           <div className="flex justify-between items-center">
                             <div className="flex flex-col min-w-0">
-                              <span className={`font-mono text-xs ${p.isPaid ? 'line-through text-gray-500' : 'text-gray-200 font-bold'}`}>
-                                📅 {formattedDate} — R$ {(p.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                              </span>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className={`font-mono text-xs ${p.isPaid ? 'line-through text-gray-500' : 'text-gray-200 font-bold'}`}>
+                                  📅 {formattedDate} — R$ {(p.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                                {p.isPartial && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                    Parcial
+                                  </span>
+                                )}
+                                {!p.isPaid && p.isResidual && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 border border-orange-500/30">
+                                    Residual
+                                  </span>
+                                )}
+                              </div>
                               {p.isPaid && (
                                 <span className="text-[10px] text-emerald-400 flex items-center gap-1 font-sans mt-0.5">
                                   <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                                  <span>Pago em: <strong className="font-mono text-emerald-300">{p.paidAt || 'Registrado'}</strong></span>
+                                  <span>
+                                    {p.isPartial ? 'Pago parcial em: ' : 'Pago em: '}
+                                    <strong className="font-mono text-emerald-300">{p.paidAt || 'Registrado'}</strong>
+                                  </span>
                                 </span>
                               )}
                             </div>
@@ -4565,25 +4795,56 @@ export function LogForms({
         subtitle={promiseConfirmTarget?.label}
         amount={promiseConfirmTarget?.amount}
         initialDate={getTodayStr()}
-        onConfirm={(selectedDate) => {
+        onConfirm={(selectedDate, receivedAmount) => {
           if (!promiseConfirmTarget) return;
           const parts = selectedDate.split('-');
           const brDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : selectedDate;
           const paidAtStr = selectedDate === getTodayStr()
             ? `${brDate} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
             : brDate;
-          setPromisePayments((prev) =>
-            prev.map((item) =>
-              item.id === promiseConfirmTarget.id
-                ? {
-                    ...item,
-                    isPaid: true,
-                    paidAt: paidAtStr,
-                    paidDate: selectedDate,
-                  }
-                : item
-            )
-          );
+          setPromisePayments((prev) => {
+            const nextList: typeof prev = [];
+            prev.forEach((item) => {
+              if (item.id === promiseConfirmTarget.id) {
+                const origAmt = Math.round(((Number(item.amount) || 0) + Number.EPSILON) * 100) / 100;
+                const safeRec = receivedAmount !== undefined
+                  ? Math.round(((Number(receivedAmount) || 0) + Number.EPSILON) * 100) / 100
+                  : origAmt;
+                const isPartial = safeRec > 0 && safeRec < origAmt;
+                const paidAmt = isPartial ? safeRec : origAmt;
+                const remAmt = isPartial ? Math.round(((origAmt - paidAmt) + Number.EPSILON) * 100) / 100 : 0;
+
+                nextList.push({
+                  ...item,
+                  amount: paidAmt,
+                  isPaid: true,
+                  paidAt: paidAtStr,
+                  paidDate: selectedDate,
+                  ...(isPartial
+                    ? {
+                        isPartial: true,
+                        originalAmount: item.residualOriginalAmount || item.originalAmount || origAmt,
+                      }
+                    : {}),
+                });
+
+                if (isPartial && remAmt > 0) {
+                  nextList.push({
+                    id: `prom-res-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+                    date: item.date || selectedDate,
+                    amount: remAmt,
+                    isPaid: false,
+                    isResidual: true,
+                    parentPromiseId: item.id,
+                    residualOriginalAmount: item.residualOriginalAmount || origAmt,
+                  });
+                }
+              } else {
+                nextList.push(item);
+              }
+            });
+            return nextList;
+          });
           setPromiseConfirmTarget(null);
         }}
         onClose={() => setPromiseConfirmTarget(null)}

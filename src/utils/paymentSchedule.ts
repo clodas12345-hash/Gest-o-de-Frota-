@@ -378,7 +378,7 @@ export function calculateVehicleDailyBalance(
     }
   } else {
     const dueOrPaid = (vehicle.weeklyPayments || []).filter(
-      (p) => !isWeeklyPaymentPreviousContract(p) && (isWeeklyPaymentPaid(p) || (p.date && p.date <= refIso))
+      (p) => !isWeeklyPaymentPreviousContract(p) && !p.isResidual && (isWeeklyPaymentPaid(p) || (p.date && p.date <= refIso))
     );
     daysElapsed = dueOrPaid.reduce((sum, p) => sum + getPaymentPeriodInfo(p, vehicle).days, 0);
   }
@@ -485,7 +485,8 @@ export function recalculatePaymentsAfterDateEdit(
   if (
     !isWeeklyPaymentPaid(editedPayment) &&
     !isWeeklyPaymentPreviousContract(editedPayment) &&
-    !editedPayment.isManualAmount
+    !editedPayment.isManualAmount &&
+    !editedPayment.isResidual
   ) {
     const prevPayment = editedIdx > 0 ? sorted[editedIdx - 1] : undefined;
     if (prevPayment) {
@@ -511,6 +512,7 @@ export function recalculatePaymentsAfterDateEdit(
       !isWeeklyPaymentPaid(nextPayment) &&
       !isWeeklyPaymentPreviousContract(nextPayment) &&
       !nextPayment.isManualAmount &&
+      !nextPayment.isResidual &&
       isNextAutoOrProp
     ) {
       const nextEndIso = normalizeToIsoDate(nextPayment.scheduledDate || nextPayment.date);
@@ -595,6 +597,10 @@ export function generateMonthlyPaymentsForVehicle(
   // 4. Sync active unpaid installment amounts to the vehicle's current weekly rate (preserving proportional charges)
   const syncedExisting: WeeklyPayment[] = [];
   for (const p of existingPayments) {
+    if (p.isResidual) {
+      syncedExisting.push(p);
+      continue;
+    }
     const isInMonth = typeof p.date === 'string' && p.date.startsWith(monthKey);
     const isPaid = isWeeklyPaymentPaid(p);
     const isPrevContract = isWeeklyPaymentPreviousContract(p);
@@ -878,7 +884,7 @@ export function syncVehiclePaymentsOnCadastroChange(
     //    while preserving genuinely overdue past-due items (< todayIso) and all paid items.
     const existingList = currentVeh.weeklyPayments || [];
     const cleanedForTransition = existingList.filter((p) => {
-      if (isWeeklyPaymentPaid(p) || isWeeklyPaymentPreviousContract(p) || p.isManualDate) return true;
+      if (isWeeklyPaymentPaid(p) || isWeeklyPaymentPreviousContract(p) || p.isManualDate || p.isResidual) return true;
       const isAutoOrProp = Boolean(p.id?.startsWith('wp-auto-') || p.isProportional);
       if (isAutoOrProp && p.date >= todayIso) {
         return false;
@@ -967,6 +973,7 @@ export function syncVehiclePaymentsOnCadastroChange(
   if (amount > 0 && currentVeh.weeklyPayments && currentVeh.weeklyPayments.length > 0) {
     let anyExtraChanged = false;
     const sweptPayments = currentVeh.weeklyPayments.map((p) => {
+      if (p.isResidual) return p;
       const mk = typeof p.date === 'string' ? p.date.slice(0, 7) : '';
       if (mk >= curMonthKey && !isWeeklyPaymentPaid(p) && !isWeeklyPaymentPreviousContract(p)) {
         const existingToll = Number(p.tollAmount) || 0;

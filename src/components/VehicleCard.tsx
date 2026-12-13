@@ -16,7 +16,15 @@ import {
 } from '../utils/tires';
 import { generateVistoriaPDF, generatePaymentReceiptPDF } from '../utils/pdfGenerator';
 import { sendAppNotification, requestNotificationPermission } from '../utils/notifications';
-import { syncVehicleFipe, applyManualFipeOverride } from '../utils/fipeService';
+import {
+  syncVehicleFipe,
+  applyManualFipeOverride,
+  getSeasonalNextYearIpvaInfo,
+  BR_STATES,
+  fetchIpvaPaymentOptions,
+  calculateIpvaPaymentBreakdown,
+  estimateIpvaValueFromFipe,
+} from '../utils/fipeService';
 import {
   resolveVehiclePeriodsForMonth,
   buildDisplayVehicleForPeriod,
@@ -93,7 +101,9 @@ import {
   CircleDot,
   Radio,
   RotateCw,
-  Tag
+  Tag,
+  Search,
+  ExternalLink
 } from 'lucide-react';
 import { VistoriaComparatorModal } from './VistoriaComparatorModal';
 import { VehicleProfitabilityModal } from './VehicleProfitabilityModal';
@@ -566,19 +576,33 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const today = new Date();
   const currentWeek = getWeekNumber(today);
   const thisYear = today.getFullYear();
-  const alreadyPaid = (vehicle.weeklyPayments || []).some(pay => {
+  const todayIsoForWeek = `${thisYear}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const paidWeeklyThisWeek = (vehicle.weeklyPayments || []).some(pay => {
     if (!isWeeklyPaymentPaid(pay)) return false;
     // Force parsing as local date at midday to avoid UTC shifting to previous day
     const d = new Date((pay.paidDate || pay.date) + 'T12:00:00');
     return d.getFullYear() === thisYear && getWeekNumber(d) === currentWeek;
   });
-  const alreadyPaidPromiseThisWeek = (vehicle.promisePayments || []).some(p => {
+  const hasPendingResidualDueNow = (vehicle.weeklyPayments || []).some((pay) => {
+    if (isWeeklyPaymentPaid(pay) || isWeeklyPaymentPreviousContract(pay)) return false;
+    if (!pay.isResidual) return false;
+    const d = new Date((pay.scheduledDate || pay.date) + 'T12:00:00');
+    return (!isNaN(d.getTime()) && d.getFullYear() === thisYear && getWeekNumber(d) === currentWeek) || pay.date <= todayIsoForWeek;
+  });
+  const alreadyPaid = paidWeeklyThisWeek && !hasPendingResidualDueNow;
+  const paidPromiseThisWeek = (vehicle.promisePayments || []).some(p => {
     if (!p.isPaid) return false;
     const checkDateStr = p.paidDate || p.date;
     if (!checkDateStr) return false;
     const d = new Date(checkDateStr + 'T12:00:00');
     return !isNaN(d.getTime()) && d.getFullYear() === thisYear && getWeekNumber(d) === currentWeek;
   });
+  const hasPendingResidualPromiseDueNow = (vehicle.promisePayments || []).some((p) => {
+    if (p.isPaid || !p.isResidual) return false;
+    const d = new Date(p.date + 'T12:00:00');
+    return (!isNaN(d.getTime()) && d.getFullYear() === thisYear && getWeekNumber(d) === currentWeek) || p.date <= todayIsoForWeek;
+  });
+  const alreadyPaidPromiseThisWeek = paidPromiseThisWeek && !hasPendingResidualPromiseDueNow;
   const nextPendingPromise = (vehicle.promisePayments || [])
     .filter((p) => !p.isPaid)
     .sort((a, b) => (a.date || '').localeCompare(b.date || ''))[0];
@@ -597,8 +621,17 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
   const [isEditingFipeManual, setIsEditingFipeManual] = useState(false);
   const [manualFipeValue, setManualFipeValue] = useState<number>(vehicle.fipeValue || 0);
   const [fipeErrorMsg, setFipeErrorMsg] = useState<string>('');
+  const [ipvaStateUf, setIpvaStateUf] = useState<string>(vehicle.nextYearIpvaState || 'SP');
+  const [isLoadingIpvaPayment, setIsLoadingIpvaPayment] = useState(false);
+  const [ipvaPaymentError, setIpvaPaymentError] = useState<string>('');
   const [copiedPortalLink, setCopiedPortalLink] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (vehicle.nextYearIpvaState) {
+      setIpvaStateUf(vehicle.nextYearIpvaState);
+    }
+  }, [vehicle.nextYearIpvaState]);
 
   // Close history popover when clicking outside
   useEffect(() => {
@@ -790,7 +823,7 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
       key: `pay:${p.id}`,
       sourceId: p.id,
       date: p.date,
-      label: `Semanal ${formatBrDateShort(p.date)}${p.isProportional ? ' (Prop.)' : ''}`,
+      label: `Semanal ${formatBrDateShort(p.date)}${p.isProportional ? ' (Prop.)' : ''}${p.isResidual ? ' (Residual)' : ''}`,
       amount: getWeeklyBaseFromPayment(p, vehicle),
       isOverdue: p.date < todayIso,
       isDueToday: p.date === todayIso,
@@ -1149,7 +1182,8 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
         const statusLabel =
           sp.date < todayIso ? 'Vencida' : sp.date === todayIso ? 'Vence Hoje' : 'Em aberto';
         const tollPart = spToll > 0 ? ` + Pedágio ${formatBRL(spToll)}` : '';
-        return `• ${formatBrDateShort(sp.date)} (${statusLabel}): ${formatBRL(spBase)}${tollPart}`;
+        const residualPart = sp.isResidual ? ' [Residual]' : '';
+        return `• ${formatBrDateShort(sp.date)} (${statusLabel}${residualPart}): ${formatBRL(spBase)}${tollPart}`;
       });
       const summaryBlock = `📋 *Parcelas selecionadas (${selectedPayments.length}):*\n${lines.join('\n')}`;
       const weeklyMarker = '💵 *Valor Semanal:*';
@@ -1439,12 +1473,13 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     promiseId?: string;
     paymentId?: string;
     initialDate?: string;
+    dueDate?: string;
   } | null>(null);
 
-  const handleConfirmPaymentWithDate = (selectedDate: string) => {
+  const handleConfirmPaymentWithDate = (selectedDate: string, receivedAmount?: number) => {
     if (!paymentConfirmModal) return;
     if (paymentConfirmModal.type === 'weekly') {
-      const quickAmt = paymentConfirmModal.amount;
+      const quickAmt = roundCurrencyVal(paymentConfirmModal.amount);
       if (quickAmt <= 0) {
         setPaymentConfirmModal(null);
         return;
@@ -1480,41 +1515,112 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
       }
 
       const targetOrig = targetPaymentId ? existingList.find((p) => p.id === targetPaymentId) : undefined;
-      const targetAnchorDate = targetOrig ? (targetOrig.scheduledDate || targetOrig.date) : selectedDate;
+      const origTotal = roundCurrencyVal(targetOrig ? (targetOrig.amount || quickAmt) : quickAmt);
+      const safeReceived = receivedAmount !== undefined ? roundCurrencyVal(receivedAmount) : origTotal;
+      const isPartialPayment = safeReceived > 0 && safeReceived < origTotal;
+      const actualPaidAmt = isPartialPayment ? safeReceived : origTotal;
+      const remainingAmt = isPartialPayment ? roundCurrencyVal(origTotal - actualPaidAmt) : 0;
+
+      const origDueDate = targetOrig?.date || paymentConfirmModal.dueDate || selectedDate;
+      const origScheduledDate = targetOrig?.scheduledDate || origDueDate;
+      const targetAnchorDate = origScheduledDate;
       const targetAnchorObj = new Date(targetAnchorDate + 'T12:00:00');
       const targetAnchorWeek = !isNaN(targetAnchorObj.getTime()) ? getWeekNumber(targetAnchorObj) : selWeek;
       const targetAnchorYear = !isNaN(targetAnchorObj.getTime()) ? targetAnchorObj.getFullYear() : selYear;
 
-      const rawUpdated = targetPaymentId
-        ? existingList.map((p) =>
-            p.id === targetPaymentId
-              ? {
-                  ...p,
-                  isPaid: true,
-                  paidInPreviousContract: undefined,
-                  scheduledDate: p.scheduledDate || p.date,
-                  date: selectedDate,
-                  paidDate: selectedDate,
-                  paidAt: paidAtStr,
-                  amount: quickAmt || p.amount,
-                }
-              : p
-          )
+      const origToll = targetOrig ? Math.max(0, roundCurrencyVal(Number(targetOrig.tollAmount) || 0)) : 0;
+      const paidToll = isPartialPayment ? Math.min(origToll, actualPaidAmt) : origToll;
+      const paidBase = roundCurrencyVal(actualPaidAmt - paidToll);
+      const remToll = isPartialPayment ? roundCurrencyVal(origToll - paidToll) : 0;
+      const remBase = isPartialPayment ? roundCurrencyVal(remainingAmt - remToll) : 0;
+
+      const paidPaymentId = targetPaymentId || `wp-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+
+      const rawUpdated: WeeklyPayment[] = targetPaymentId
+        ? existingList.map((p) => {
+            if (p.id !== targetPaymentId) return p;
+            if (!isPartialPayment) {
+              return {
+                ...p,
+                isPaid: true,
+                paidInPreviousContract: undefined,
+                scheduledDate: p.scheduledDate || p.date,
+                date: selectedDate,
+                paidDate: selectedDate,
+                paidAt: paidAtStr,
+                amount: actualPaidAmt || p.amount,
+              };
+            }
+            const nextPartial: WeeklyPayment = {
+              ...p,
+              isPaid: true,
+              isPartial: true,
+              originalAmount: p.residualOriginalAmount || p.originalAmount || origTotal,
+              isManualAmount: true,
+              paidInPreviousContract: undefined,
+              scheduledDate: p.scheduledDate || p.date,
+              date: selectedDate,
+              paidDate: selectedDate,
+              paidAt: paidAtStr,
+              amount: actualPaidAmt,
+            };
+            if (paidToll > 0) {
+              nextPartial.tollAmount = paidToll;
+              nextPartial.weeklyBaseAmount = paidBase;
+            } else {
+              delete nextPartial.tollAmount;
+              delete nextPartial.weeklyBaseAmount;
+            }
+            return nextPartial;
+          })
         : [
             ...existingList,
             {
-              id: `wp-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+              id: paidPaymentId,
               date: selectedDate,
-              amount: quickAmt,
+              scheduledDate: origScheduledDate,
+              amount: actualPaidAmt,
               isPaid: true,
               paidDate: selectedDate,
               paidAt: paidAtStr,
+              ...(isPartialPayment
+                ? {
+                    isPartial: true,
+                    originalAmount: origTotal,
+                    isManualAmount: true,
+                  }
+                : {}),
             },
           ];
 
+      if (isPartialPayment && remainingAmt > 0) {
+        const residualPayment: WeeklyPayment = {
+          id: `wp-residual-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+          date: origDueDate,
+          scheduledDate: origScheduledDate,
+          amount: remainingAmt,
+          ...(remToll > 0 ? { weeklyBaseAmount: remBase, tollAmount: remToll } : {}),
+          isPaid: false,
+          isManualAmount: true,
+          isManualDate: true,
+          isResidual: true,
+          parentPaymentId: paidPaymentId,
+          residualOriginalAmount: targetOrig?.residualOriginalAmount || origTotal,
+          residualPaidAmount: roundCurrencyVal((targetOrig?.residualPaidAmount || 0) + actualPaidAmt),
+          ...(targetOrig?.isProportional
+            ? {
+                isProportional: true,
+                proportionalDays: targetOrig.proportionalDays,
+                proportionalBaseDate: targetOrig.proportionalBaseDate,
+              }
+            : {}),
+        };
+        rawUpdated.push(residualPayment);
+      }
+
       // Garantir que parcelas da mesma semana já cobertas hoje não fiquem duplicadas e retroativas virem "Pago (Contrato Anterior)"
       const updatedWeeklyPayments = rawUpdated.reduce<WeeklyPayment[]>((acc, p) => {
-        if (p.id === targetPaymentId || isWeeklyPaymentPaid(p) || isWeeklyPaymentPreviousContract(p)) {
+        if (p.id === paidPaymentId || p.isResidual || isWeeklyPaymentPaid(p) || isWeeklyPaymentPreviousContract(p)) {
           acc.push(p);
           return acc;
         }
@@ -1539,10 +1645,20 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
         ...vehicle,
         weeklyPayments: updatedWeeklyPayments,
       });
-      sendAppNotification(`💰 Pagamento Semanal Confirmado: ${vehicle.brand} (${vehicle.plate})`, {
-        body: `Pagamento de R$ ${quickAmt.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} confirmado para o dia ${brDate}!`,
-        eventKey: 'payment_registered',
-      });
+
+      if (isPartialPayment) {
+        const dueParts = origDueDate.split('-');
+        const origDueBr = dueParts.length === 3 ? `${dueParts[2]}/${dueParts[1]}/${dueParts[0]}` : origDueDate;
+        sendAppNotification(`💰 Pagamento Parcial Confirmado: ${vehicle.brand} (${vehicle.plate})`, {
+          body: `Recebido R$ ${actualPaidAmt.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} em ${brDate}. Nova cobrança residual de R$ ${remainingAmt.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} gerada no vencimento ${origDueBr}.`,
+          eventKey: 'payment_registered',
+        });
+      } else {
+        sendAppNotification(`💰 Pagamento Semanal Confirmado: ${vehicle.brand} (${vehicle.plate})`, {
+          body: `Pagamento de R$ ${actualPaidAmt.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} confirmado para o dia ${brDate}!`,
+          eventKey: 'payment_registered',
+        });
+      }
     } else if (paymentConfirmModal.type === 'promise') {
       const parts = selectedDate.split('-');
       const brDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : selectedDate;
@@ -1553,24 +1669,58 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
         : brDate;
 
       let found = false;
-      const updatedPromises = (vehicle.promisePayments || []).map((p, idx) => {
+      let isPartialPromise = false;
+      let paidPromiseAmt = 0;
+      let remainingPromiseAmt = 0;
+      let origPromiseDueDate = selectedDate;
+
+      const updatedPromises: PromisePayment[] = [];
+      (vehicle.promisePayments || []).forEach((p, idx) => {
         const isMatch = paymentConfirmModal.promiseId
           ? p.id === paymentConfirmModal.promiseId
           : (!p.isPaid && !found);
         if (isMatch) {
           found = true;
-          return {
+          const itemId = p.id || `prom-${idx}-${Date.now()}`;
+          const origAmt = roundCurrencyVal(p.amount || paymentConfirmModal.amount || 0);
+          const safeReceived = receivedAmount !== undefined ? roundCurrencyVal(receivedAmount) : origAmt;
+          isPartialPromise = safeReceived > 0 && safeReceived < origAmt;
+          paidPromiseAmt = isPartialPromise ? safeReceived : origAmt;
+          remainingPromiseAmt = isPartialPromise ? roundCurrencyVal(origAmt - paidPromiseAmt) : 0;
+          origPromiseDueDate = p.date || selectedDate;
+
+          updatedPromises.push({
             ...p,
-            id: p.id || `prom-${idx}-${Date.now()}`,
+            id: itemId,
+            amount: paidPromiseAmt,
             isPaid: true,
             paidAt: paidAtStr,
             paidDate: selectedDate,
-          };
+            ...(isPartialPromise
+              ? {
+                  isPartial: true,
+                  originalAmount: p.residualOriginalAmount || p.originalAmount || origAmt,
+                }
+              : {}),
+          });
+
+          if (isPartialPromise && remainingPromiseAmt > 0) {
+            updatedPromises.push({
+              id: `prom-res-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+              date: origPromiseDueDate,
+              amount: remainingPromiseAmt,
+              isPaid: false,
+              isResidual: true,
+              parentPromiseId: itemId,
+              residualOriginalAmount: p.residualOriginalAmount || origAmt,
+            });
+          }
+        } else {
+          updatedPromises.push({
+            ...p,
+            id: p.id || `prom-${idx}-${Date.now()}`,
+          });
         }
-        return {
-          ...p,
-          id: p.id || `prom-${idx}-${Date.now()}`,
-        };
       });
 
       onUpdateVehicle({
@@ -1578,10 +1728,19 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
         promisePayments: updatedPromises,
       });
 
-      sendAppNotification(`💰 Promessa de Caução Confirmada: ${vehicle.brand} (${vehicle.plate})`, {
-        body: `Parcela de R$ ${(paymentConfirmModal.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} da caução confirmada em ${brDate}!`,
-        eventKey: 'payment_registered',
-      });
+      if (isPartialPromise) {
+        const dueParts = origPromiseDueDate.split('-');
+        const origDueBr = dueParts.length === 3 ? `${dueParts[2]}/${dueParts[1]}/${dueParts[0]}` : origPromiseDueDate;
+        sendAppNotification(`💰 Parcial de Caução Confirmada: ${vehicle.brand} (${vehicle.plate})`, {
+          body: `Recebido R$ ${paidPromiseAmt.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} em ${brDate}. Residual de R$ ${remainingPromiseAmt.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} mantido no vencimento ${origDueBr}.`,
+          eventKey: 'payment_registered',
+        });
+      } else {
+        sendAppNotification(`💰 Promessa de Caução Confirmada: ${vehicle.brand} (${vehicle.plate})`, {
+          body: `Parcela de R$ ${(paymentConfirmModal.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} da caução confirmada em ${brDate}!`,
+          eventKey: 'payment_registered',
+        });
+      }
     }
     setPaymentConfirmModal(null);
   };
@@ -3665,12 +3824,15 @@ _Enviado via sistema de gestão de frota._`;
                         const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
                         setPaymentConfirmModal({
                           type: 'weekly',
-                          title: nextTarget?.isProportional
+                          title: nextTarget?.isResidual
+                            ? 'Confirmar Pagamento Residual'
+                            : nextTarget?.isProportional
                             ? `Confirmar Pagamento Proporcional (${nextTarget.proportionalDays}d)`
                             : 'Confirmar Pagamento Semanal',
                           amount: quickDisplayAmt,
                           paymentId: nextTarget?.id,
                           initialDate: todayLocal,
+                          dueDate: nextTarget?.date,
                         });
                       }}
                       className={`text-[10px] text-amber-300 hover:text-slate-950 bg-amber-500/15 hover:bg-amber-400 border border-amber-500/30 px-2 py-0.5 rounded font-bold transition-all flex items-center gap-1 cursor-pointer shadow-xs shrink-0 ${alreadyPaid ? 'opacity-50 cursor-not-allowed' : ''}`}
@@ -3680,6 +3842,8 @@ _Enviado via sistema de gestão de frota._`;
                       <span>
                         {alreadyPaid
                           ? 'Confirmado'
+                          : nextTarget?.isResidual
+                          ? `Confirmar Residual (R$ ${quickDisplayAmt.toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`
                           : nextTarget?.isProportional
                           ? `Confirmar Prop. (${nextTarget.proportionalDays}d: R$ ${quickDisplayAmt.toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`
                           : `Confirmar Semanal (R$ ${quickDisplayAmt.toLocaleString('pt-BR')})`}
@@ -3701,10 +3865,11 @@ _Enviado via sistema de gestão de frota._`;
                       const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
                       setPaymentConfirmModal({
                         type: 'promise',
-                        title: 'Confirmar Promessa de Caução',
+                        title: nextPendingPromise.isResidual ? 'Confirmar Residual de Caução' : 'Confirmar Promessa de Caução',
                         amount: nextPendingPromise.amount || 0,
                         promiseId: nextPendingPromise.id,
                         initialDate: todayLocal,
+                        dueDate: nextPendingPromise.date,
                       });
                     }}
                     className={`text-[10px] font-bold transition-all flex items-center gap-1 shadow-xs shrink-0 ${
@@ -3715,7 +3880,13 @@ _Enviado via sistema de gestão de frota._`;
                     title={alreadyPaidPromiseThisWeek ? "Parcela da promessa já confirmada nesta semana. Para alterar, acesse o cadastro do carro." : "Escolher a data no calendário e confirmar recebimento da promessa de caução"}
                   >
                     <Check className="w-3 h-3 text-emerald-400" />
-                    <span>{alreadyPaidPromiseThisWeek ? 'Confirmado' : `Confirmar Promessa (R$ ${(nextPendingPromise.amount || 0).toLocaleString('pt-BR')})`}</span>
+                    <span>
+                      {alreadyPaidPromiseThisWeek
+                        ? 'Confirmado'
+                        : nextPendingPromise.isResidual
+                        ? `Confirmar Residual (R$ ${(nextPendingPromise.amount || 0).toLocaleString('pt-BR')})`
+                        : `Confirmar Promessa (R$ ${(nextPendingPromise.amount || 0).toLocaleString('pt-BR')})`}
+                    </span>
                   </button>
                 )}
               </div>
@@ -5027,11 +5198,24 @@ _Enviado via sistema de gestão de frota._`;
                                     <span className={`font-mono text-xs ${p.isPaid ? 'line-through text-gray-400' : 'text-white font-bold'}`}>
                                       📅 {formattedDate} — R$ {(p.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </span>
+                                    {p.isPartial && (
+                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                        Parcial
+                                      </span>
+                                    )}
+                                    {!p.isPaid && p.isResidual && (
+                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 border border-orange-500/30">
+                                        Residual
+                                      </span>
+                                    )}
                                   </div>
                                   {p.isPaid && (
                                     <span className="text-[10px] text-emerald-400 flex items-center gap-1 font-sans mt-0.5">
                                       <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                                      <span>Pago em: <strong className="font-mono text-emerald-300">{p.paidAt || 'Registrado'}</strong></span>
+                                      <span>
+                                        {p.isPartial ? 'Pago parcial em: ' : 'Pago em: '}
+                                        <strong className="font-mono text-emerald-300">{p.paidAt || 'Registrado'}</strong>
+                                      </span>
                                     </span>
                                   )}
                                 </div>
@@ -5058,10 +5242,11 @@ _Enviado via sistema de gestão de frota._`;
                                         const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
                                         setPaymentConfirmModal({
                                           type: 'promise',
-                                          title: `Confirmar Parcela #${idx + 1} do Caução`,
+                                          title: p.isResidual ? `Confirmar Residual #${idx + 1} do Caução` : `Confirmar Parcela #${idx + 1} do Caução`,
                                           amount: p.amount || 0,
                                           promiseId: p.id,
                                           initialDate: todayLocal,
+                                          dueDate: p.date,
                                         });
                                         return;
                                       }
@@ -5771,6 +5956,11 @@ _Enviado via sistema de gestão de frota._`;
                                   ) : (
                                     <span className="text-[9px] font-semibold text-sky-300 bg-sky-500/10 border border-sky-500/20 px-1.5 py-0.2 rounded whitespace-nowrap">
                                       Prevista
+                                    </span>
+                                  )}
+                                  {p.isResidual && (
+                                    <span className="text-[9px] font-bold text-orange-300 bg-orange-500/15 border border-orange-500/30 px-1.5 py-0.2 rounded whitespace-nowrap">
+                                      Residual
                                     </span>
                                   )}
                                   {tollVal > 0 && (
@@ -7035,20 +7225,20 @@ _Enviado via sistema de gestão de frota._`;
                               ✓ Pago (Contrato Anterior)
                             </span>
                           ) : isPaid ? (
-                            <span className="text-[10px] font-bold text-emerald-300 whitespace-nowrap shrink-0">
-                              ✓ Pago
+                            <span className={`text-[10px] font-bold whitespace-nowrap shrink-0 ${p.isPartial ? 'text-amber-300' : 'text-emerald-300'}`}>
+                              {p.isPartial ? '✓ Pago Parcial' : '✓ Pago'}
                             </span>
                           ) : isOverdue ? (
                             <span className="text-[10px] font-bold text-rose-300 whitespace-nowrap shrink-0">
-                              • Atrasado
+                              • Atrasado{p.isResidual ? ' (Residual)' : ''}
                             </span>
                           ) : isDueToday ? (
                             <span className="text-[10px] font-bold text-amber-300 whitespace-nowrap shrink-0">
-                              • Vence Hoje
+                              • Vence Hoje{p.isResidual ? ' (Residual)' : ''}
                             </span>
                           ) : (
                             <span className="text-[10px] font-bold text-sky-300 whitespace-nowrap shrink-0">
-                              • Previsto
+                              • Previsto{p.isResidual ? ' (Residual)' : ''}
                             </span>
                           )}
                         </div>
@@ -7101,6 +7291,16 @@ _Enviado via sistema de gestão de frota._`;
                           {isFutureRow && (
                             <span className="text-sky-300 font-mono font-semibold whitespace-nowrap">
                               {monthYearStr}
+                            </span>
+                          )}
+                          {isPaid && p.isPartial && p.originalAmount && (
+                            <span className="text-amber-300/90 font-semibold whitespace-nowrap">
+                              Pago parcial de {formatBRL(p.originalAmount)}
+                            </span>
+                          )}
+                          {!isPaid && p.isResidual && p.residualOriginalAmount && (
+                            <span className="text-orange-300 font-semibold whitespace-nowrap">
+                              Restante de {formatBRL(p.residualOriginalAmount)}
                             </span>
                           )}
                           {p.isProportional && p.proportionalDays && (
@@ -7167,10 +7367,11 @@ _Enviado via sistema de gestão de frota._`;
                               onClick={() => {
                                 setPaymentConfirmModal({
                                   type: 'weekly',
-                                  title: 'Confirmar Pagamento Semanal',
+                                  title: p.isResidual ? 'Confirmar Pagamento Residual' : 'Confirmar Pagamento Semanal',
                                   amount: p.amount,
                                   paymentId: p.id,
                                   initialDate: todayLocalIso,
+                                  dueDate: p.date,
                                 });
                               }}
                               className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-400 text-amber-300 hover:text-slate-950 border border-amber-500/40 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap transition-all cursor-pointer"
@@ -9359,6 +9560,220 @@ _Enviado via sistema de gestão de frota._`;
                             />
                           </span>
                         </div>
+
+                        {(() => {
+                          const ipvaSeason = getSeasonalNextYearIpvaInfo();
+                          if (!ipvaSeason.isVisible) return null;
+                          const savedIpva =
+                            vehicle.nextYearIpvaYear === ipvaSeason.targetYear
+                              ? (vehicle.nextYearIpvaValue || 0)
+                              : 0;
+                          const savedPaymentInfo =
+                            vehicle.nextYearIpvaPaymentInfo?.year === ipvaSeason.targetYear
+                              ? vehicle.nextYearIpvaPaymentInfo
+                              : undefined;
+                          const effectiveIpva =
+                            savedIpva > 0
+                              ? savedIpva
+                              : estimateIpvaValueFromFipe(
+                                  vehicle.fipeValue || 0,
+                                  savedPaymentInfo?.stateUf || ipvaStateUf
+                                );
+                          const breakdown = savedPaymentInfo
+                            ? calculateIpvaPaymentBreakdown(effectiveIpva, savedPaymentInfo)
+                            : null;
+
+                          return (
+                            <div className="pt-1.5 border-t border-white/10 space-y-2">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-sky-300 font-semibold">Valor do IPVA {ipvaSeason.targetYear}:</span>
+                                <span className="text-sky-300">
+                                  <InlineEdit
+                                    value={savedIpva > 0 ? savedIpva : effectiveIpva}
+                                    label={`Clique para informar o valor do IPVA ${ipvaSeason.targetYear}`}
+                                    onSave={(val) =>
+                                      onUpdateVehicle?.({
+                                        ...vehicle,
+                                        nextYearIpvaValue: val,
+                                        nextYearIpvaYear: ipvaSeason.targetYear,
+                                      })
+                                    }
+                                  />
+                                </span>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[10px] text-gray-400 font-semibold">Estado (UF):</span>
+                                  <select
+                                    value={ipvaStateUf}
+                                    onChange={(e) => {
+                                      const nextUf = e.target.value;
+                                      setIpvaStateUf(nextUf);
+                                      setIpvaPaymentError('');
+                                      onUpdateVehicle?.({
+                                        ...vehicle,
+                                        nextYearIpvaState: nextUf,
+                                      });
+                                    }}
+                                    className="bg-black/40 border border-sky-500/30 rounded-lg px-2 py-1 text-[10px] font-bold text-sky-200 focus:outline-hidden cursor-pointer"
+                                  >
+                                    {BR_STATES.map((st) => (
+                                      <option key={st.uf} value={st.uf} className="bg-gray-900 text-white">
+                                        {st.uf} - {st.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={isLoadingIpvaPayment}
+                                  onClick={async () => {
+                                    setIsLoadingIpvaPayment(true);
+                                    setIpvaPaymentError('');
+                                    try {
+                                      const info = await fetchIpvaPaymentOptions(ipvaStateUf, ipvaSeason.targetYear);
+                                      const estimatedIpva =
+                                        savedIpva > 0
+                                          ? savedIpva
+                                          : estimateIpvaValueFromFipe(vehicle.fipeValue || 0, ipvaStateUf);
+                                      onUpdateVehicle?.({
+                                        ...vehicle,
+                                        nextYearIpvaState: ipvaStateUf,
+                                        nextYearIpvaPaymentInfo: info,
+                                        ...(estimatedIpva > 0
+                                          ? {
+                                              nextYearIpvaValue: estimatedIpva,
+                                              nextYearIpvaYear: ipvaSeason.targetYear,
+                                            }
+                                          : {}),
+                                      });
+                                    } catch (err: any) {
+                                      setIpvaPaymentError(
+                                        err?.message || 'Não foi possível consultar as formas de pagamento.'
+                                      );
+                                    } finally {
+                                      setIsLoadingIpvaPayment(false);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 bg-sky-600/30 hover:bg-sky-600/50 text-sky-200 border border-sky-500/30 rounded-lg text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50"
+                                  title="Buscar desconto à vista e parcelamento sem juros do estado"
+                                >
+                                  <Search className={`w-3 h-3 ${isLoadingIpvaPayment ? 'animate-spin' : ''}`} />
+                                  <span>{isLoadingIpvaPayment ? 'Buscando...' : 'Buscar Formas'}</span>
+                                </button>
+                              </div>
+
+                              {ipvaPaymentError && (
+                                <div className="p-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-[10px] text-amber-300 flex items-center justify-between gap-2">
+                                  <span>{ipvaPaymentError}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setIpvaPaymentError('')}
+                                    className="text-amber-300/70 hover:text-amber-200 shrink-0 cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
+
+                              {savedPaymentInfo && breakdown && (
+                                <div className="bg-black/30 border border-sky-500/20 rounded-lg p-2 space-y-1.5 text-[10px]">
+                                  {effectiveIpva > 0 && (
+                                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/10">
+                                      <span className="text-gray-400">
+                                        IPVA {ipvaSeason.targetYear}
+                                        {savedIpva <= 0 && savedPaymentInfo.aliquotaPercent
+                                          ? ` (estimado ${savedPaymentInfo.aliquotaPercent}% FIPE)`
+                                          : ''}:
+                                      </span>
+                                      <span className="font-mono font-bold text-white">
+                                        R$ {effectiveIpva.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                      </span>
+                                    </div>
+                                  )}
+
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="space-y-0.5">
+                                      <p className="font-bold text-emerald-300">
+                                        À vista ({breakdown.cashDiscountPercent > 0 ? `${breakdown.cashDiscountPercent}% desc. ${savedPaymentInfo.stateUf}` : `sem desconto ${savedPaymentInfo.stateUf}`})
+                                      </p>
+                                      {savedPaymentInfo.cashDeadlineNote && (
+                                        <p className="text-[9px] text-gray-400">{savedPaymentInfo.cashDeadlineNote}</p>
+                                      )}
+                                    </div>
+                                    <div className="text-right shrink-0">
+                                      {effectiveIpva > 0 ? (
+                                        <>
+                                          <p className="font-mono font-bold text-emerald-400">
+                                            R$ {breakdown.cashFinalValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                          </p>
+                                          {breakdown.cashDiscountAmount > 0 && (
+                                            <p className="text-[9px] text-emerald-300/80 font-mono">
+                                              -R$ {breakdown.cashDiscountAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                            </p>
+                                          )}
+                                        </>
+                                      ) : (
+                                        <p className="font-mono font-bold text-emerald-400">
+                                          {breakdown.cashDiscountPercent > 0 ? `${breakdown.cashDiscountPercent}% desc.` : 'Integral'}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-white/10">
+                                    <div className="space-y-0.5">
+                                      <p className="font-bold text-sky-300">
+                                        Parcelado sem juros (até {breakdown.maxInstallmentsNoInterest}x)
+                                      </p>
+                                      {savedPaymentInfo.installmentNote && (
+                                        <p className="text-[9px] text-gray-400">{savedPaymentInfo.installmentNote}</p>
+                                      )}
+                                    </div>
+                                    <div className="text-right shrink-0">
+                                      {effectiveIpva > 0 ? (
+                                        <p className="font-mono font-bold text-sky-200">
+                                          {breakdown.maxInstallmentsNoInterest}x de R${' '}
+                                          {breakdown.installmentValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                        </p>
+                                      ) : (
+                                        <p className="font-mono font-bold text-sky-200">
+                                          Até {breakdown.maxInstallmentsNoInterest}x
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {savedPaymentInfo.summary && (
+                                    <p className="text-[9px] text-gray-400 pt-1 border-t border-white/5">
+                                      {savedPaymentInfo.summary}
+                                    </p>
+                                  )}
+
+                                  {savedPaymentInfo.sources && savedPaymentInfo.sources.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                                      <span className="text-[9px] text-gray-500">Fonte:</span>
+                                      {savedPaymentInfo.sources.map((src, idx) => (
+                                        <a
+                                          key={`${src.uri}-${idx}`}
+                                          href={src.uri}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-[9px] text-sky-400 hover:text-sky-300 underline inline-flex items-center gap-0.5"
+                                        >
+                                          <span className="max-w-[140px] truncate">{src.title}</span>
+                                          <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                        </a>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -11039,6 +11454,7 @@ _Enviado via sistema de gestão de frota._`;
         subtitle={`${vehicle.brand} ${vehicle.model} (${vehicle.plate})${vehicle.driver ? ` • ${vehicle.driver}` : ''}`}
         amount={paymentConfirmModal?.amount}
         initialDate={paymentConfirmModal?.initialDate}
+        dueDate={paymentConfirmModal?.dueDate}
         onConfirm={handleConfirmPaymentWithDate}
         onClose={() => setPaymentConfirmModal(null)}
       />

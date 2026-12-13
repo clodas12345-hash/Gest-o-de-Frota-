@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, Check, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { CurrencyInput } from './CurrencyInput';
 
 interface PaymentDateConfirmModalProps {
   isOpen: boolean;
@@ -7,7 +8,8 @@ interface PaymentDateConfirmModalProps {
   subtitle?: string;
   amount?: number;
   initialDate?: string;
-  onConfirm: (selectedDate: string) => void;
+  dueDate?: string;
+  onConfirm: (selectedDate: string, receivedAmount?: number) => void;
   onClose: () => void;
 }
 
@@ -17,6 +19,15 @@ const getLocalTodayIso = (): string => {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+};
+
+const roundCurrency = (val: number): number =>
+  Math.round(((Number(val) || 0) + Number.EPSILON) * 100) / 100;
+
+const formatBrDate = (iso?: string): string => {
+  const parts = (iso || '').split('-');
+  if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  return iso || '';
 };
 
 const MONTH_NAMES = [
@@ -32,11 +43,13 @@ export const PaymentDateConfirmModal: React.FC<PaymentDateConfirmModalProps> = (
   subtitle,
   amount,
   initialDate,
+  dueDate,
   onConfirm,
   onClose,
 }) => {
   const todayIso = getLocalTodayIso();
   const [selectedDate, setSelectedDate] = useState<string>(initialDate || todayIso);
+  const [partialAmount, setPartialAmount] = useState<number>(0);
   const [viewYear, setViewYear] = useState<number>(() => {
     const base = initialDate || todayIso;
     return Number(base.split('-')[0]) || new Date().getFullYear();
@@ -50,6 +63,7 @@ export const PaymentDateConfirmModal: React.FC<PaymentDateConfirmModalProps> = (
     if (isOpen) {
       const target = initialDate || getLocalTodayIso();
       setSelectedDate(target);
+      setPartialAmount(0);
       const parts = target.split('-');
       if (parts.length === 3) {
         setViewYear(Number(parts[0]));
@@ -103,11 +117,14 @@ export const PaymentDateConfirmModal: React.FC<PaymentDateConfirmModalProps> = (
     }
   };
 
-  const formattedSelectedBR = (() => {
-    const parts = (selectedDate || '').split('-');
-    if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
-    return selectedDate;
-  })();
+  const formattedSelectedBR = formatBrDate(selectedDate);
+  const totalAmount = roundCurrency(amount || 0);
+  const safePartial = roundCurrency(partialAmount);
+  const hasPartialInput = totalAmount > 0 && safePartial > 0;
+  const isPartialValid = hasPartialInput && safePartial < totalAmount;
+  const isPartialInvalid = hasPartialInput && safePartial >= totalAmount;
+  const remainingAmount = isPartialValid ? roundCurrency(totalAmount - safePartial) : 0;
+  const effectiveDueBr = formatBrDate(dueDate || selectedDate);
 
   const calendarCells: Array<{ day: number | null; iso: string | null }> = [];
   for (let i = 0; i < firstDayOfMonth; i++) {
@@ -127,11 +144,11 @@ export const PaymentDateConfirmModal: React.FC<PaymentDateConfirmModalProps> = (
       }}
     >
       <div
-        className="w-full max-w-sm bg-[#141414] border border-white/15 rounded-2xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
+        className="w-full max-w-sm max-h-[92vh] overflow-y-auto bg-[#141414] border border-white/15 rounded-2xl shadow-2xl animate-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 py-3.5 bg-[#1a1a1a] border-b border-white/10 flex items-center justify-between gap-2">
+        <div className="px-4 py-3.5 bg-[#1a1a1a] border-b border-white/10 flex items-center justify-between gap-2 sticky top-0 z-10">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shrink-0">
               <Calendar className="w-4 h-4" />
@@ -155,12 +172,72 @@ export const PaymentDateConfirmModal: React.FC<PaymentDateConfirmModalProps> = (
 
         {/* Body */}
         <div className="p-4 space-y-3.5">
-          {amount !== undefined && amount > 0 && (
-            <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
-              <span className="text-xs text-emerald-200 font-medium">Valor do Pagamento</span>
-              <span className="text-sm font-mono font-bold text-emerald-400">
-                R$ {amount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </span>
+          {totalAmount > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+                <span className="text-xs text-emerald-200 font-medium">Valor da Cobrança</span>
+                <span className="text-sm font-mono font-bold text-emerald-400">
+                  R$ {totalAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+
+              {/* Campo de Pagamento Parcial */}
+              <div className="p-3 rounded-xl bg-black/60 border border-white/10 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                    Pagamento Parcial (Opcional)
+                  </label>
+                  {hasPartialInput && (
+                    <button
+                      type="button"
+                      onClick={() => setPartialAmount(0)}
+                      className="text-[10px] font-bold text-emerald-300 hover:text-emerald-200 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                    >
+                      Usar Total
+                    </button>
+                  )}
+                </div>
+
+                <div className="relative flex items-center">
+                  <span className="absolute left-3 text-xs font-mono text-gray-400 pointer-events-none">
+                    R$
+                  </span>
+                  <CurrencyInput
+                    value={partialAmount}
+                    onChange={setPartialAmount}
+                    placeholder="Deixe vazio se pagou o valor total"
+                    className="w-full pl-9 pr-3 py-2 bg-black border border-white/15 rounded-xl text-xs text-white font-mono focus:outline-hidden focus:border-amber-500 placeholder:text-gray-500 placeholder:font-sans"
+                  />
+                </div>
+
+                {isPartialValid && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-1 text-[11px]">
+                    <div className="flex items-center justify-between text-emerald-300 font-semibold">
+                      <span>Pago agora (Parcial):</span>
+                      <span className="font-mono font-bold">
+                        R$ {safePartial.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-amber-300 font-semibold">
+                      <span>Residual a cobrar depois:</span>
+                      <span className="font-mono font-bold">
+                        R$ {remainingAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-amber-200/80 pt-0.5">
+                      Será gerada uma nova cobrança residual mantendo o vencimento em{' '}
+                      <strong className="font-mono text-amber-200">{effectiveDueBr}</strong>.
+                    </p>
+                  </div>
+                )}
+
+                {isPartialInvalid && (
+                  <p className="text-[10px] text-rose-300 font-medium">
+                    Informe um valor menor que R${' '}
+                    {totalAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ou clique em &quot;Usar Total&quot;.
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
@@ -247,7 +324,7 @@ export const PaymentDateConfirmModal: React.FC<PaymentDateConfirmModalProps> = (
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3 bg-[#1a1a1a] border-t border-white/10 flex items-center justify-between gap-2">
+        <div className="px-4 py-3 bg-[#1a1a1a] border-t border-white/10 flex items-center justify-between gap-2 sticky bottom-0 z-10">
           <button
             type="button"
             onClick={onClose}
@@ -257,14 +334,23 @@ export const PaymentDateConfirmModal: React.FC<PaymentDateConfirmModalProps> = (
           </button>
           <button
             type="button"
-            disabled={!selectedDate}
+            disabled={!selectedDate || isPartialInvalid}
             onClick={() => {
-              if (selectedDate) onConfirm(selectedDate);
+              if (!selectedDate || isPartialInvalid) return;
+              onConfirm(selectedDate, isPartialValid ? safePartial : undefined);
             }}
-            className="flex-1 px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 transition-all shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            className={`flex-1 px-4 py-2 rounded-xl text-xs font-bold text-white transition-all shadow-lg flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+              isPartialValid
+                ? 'bg-amber-600 hover:bg-amber-500 active:bg-amber-700 shadow-amber-600/20'
+                : 'bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 shadow-emerald-600/20'
+            }`}
           >
             <Check className="w-3.5 h-3.5" />
-            <span>Confirmar ({formattedSelectedBR})</span>
+            <span>
+              {isPartialValid
+                ? `Confirmar Parcial (R$ ${safePartial.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`
+                : `Confirmar (${formattedSelectedBR})`}
+            </span>
           </button>
         </div>
       </div>

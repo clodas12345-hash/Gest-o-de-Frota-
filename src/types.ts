@@ -45,6 +45,12 @@ export interface WeeklyPayment {
   isProportional?: boolean;
   proportionalDays?: number;
   proportionalBaseDate?: string;
+  isPartial?: boolean;
+  originalAmount?: number;
+  isResidual?: boolean;
+  parentPaymentId?: string;
+  residualOriginalAmount?: number;
+  residualPaidAmount?: number;
   sentMessages?: SentPaymentMessage[];
 }
 
@@ -145,6 +151,10 @@ export interface Vehicle {
   fipeCode?: string;
   fipeValue?: number;
   fipeDebtValue?: number;
+  nextYearIpvaValue?: number;
+  nextYearIpvaYear?: number;
+  nextYearIpvaState?: string;
+  nextYearIpvaPaymentInfo?: IpvaPaymentOptionsInfo;
   fipeRefMonth?: string;
   fipeLastUpdate?: string; // Format: YYYY-MM
   fipeHistory?: { month: string; value: number }[];
@@ -165,6 +175,20 @@ export interface Vehicle {
   tireReplacementReminderDate?: string;
   tireRemindersPushEnabled?: boolean;
   driverHistory?: DriverRentalPeriod[];
+}
+
+export interface IpvaPaymentOptionsInfo {
+  stateUf: string;
+  year: number;
+  aliquotaPercent?: number;
+  cashDiscountPercent: number;
+  maxInstallmentsNoInterest: number;
+  minInstallmentValue?: number;
+  cashDeadlineNote?: string;
+  installmentNote?: string;
+  summary?: string;
+  sources?: { title: string; uri: string }[];
+  updatedAt: string;
 }
 
 export interface DriverRentalPeriod {
@@ -548,6 +572,11 @@ export interface PromisePayment {
   paidDate?: string;
   paymentMethod?: string;
   notes?: string;
+  isPartial?: boolean;
+  originalAmount?: number;
+  isResidual?: boolean;
+  parentPromiseId?: string;
+  residualOriginalAmount?: number;
 }
 
 export interface CustomReminder {

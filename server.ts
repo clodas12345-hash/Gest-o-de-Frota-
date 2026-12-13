@@ -142,6 +142,66 @@ Schema requirement: ${schemaText}`;
     }
   });
 
+  // API route to return verified state IPVA payment options (cash discount & interest-free installments)
+  const STATE_IPVA_RULES: Record<string, { aliquotaPercent: number; cashDiscountPercent: number; maxInstallmentsNoInterest: number; cashDeadlineNote: string; installmentNote: string; summary: string; portalUrl: string }> = {
+    AC: { aliquotaPercent: 2.0, cashDiscountPercent: 10, maxInstallmentsNoInterest: 5, cashDeadlineNote: "10% em cota única no 1º vencimento.", installmentNote: "Até 5x mensais sem juros.", summary: "SEFAZ-AC (2%) concede 10% à vista ou até 5x sem juros.", portalUrl: "https://sefaz.ac.gov.br/" },
+    AL: { aliquotaPercent: 3.0, cashDiscountPercent: 5, maxInstallmentsNoInterest: 6, cashDeadlineNote: "5% em cota única no prazo inicial.", installmentNote: "Até 6x sem juros.", summary: "SEFAZ-AL (3%) oferece 5% à vista ou até 6x sem juros.", portalUrl: "https://www.sefaz.al.gov.br/" },
+    AP: { aliquotaPercent: 3.0, cashDiscountPercent: 20, maxInstallmentsNoInterest: 6, cashDeadlineNote: "20% em cota única até a data limite.", installmentNote: "Até 6x mensais sem juros.", summary: "SEFAZ-AP (3%) concede 20% à vista ou até 6x sem juros.", portalUrl: "https://www.sefaz.ap.gov.br/" },
+    AM: { aliquotaPercent: 2.0, cashDiscountPercent: 10, maxInstallmentsNoInterest: 3, cashDeadlineNote: "10% em cota única no 1º vencimento.", installmentNote: "Até 3x mensais sem juros.", summary: "SEFAZ-AM (2%) oferece 10% à vista ou até 3x sem juros.", portalUrl: "https://www.sefaz.am.gov.br/" },
+    BA: { aliquotaPercent: 2.5, cashDiscountPercent: 15, maxInstallmentsNoInterest: 5, cashDeadlineNote: "15% na cota única antecipada (ou 8% na 1ª cota).", installmentNote: "Até 5x mensais sem juros.", summary: "SEFAZ-BA (2,5%) oferece até 15% à vista ou até 5x sem juros.", portalUrl: "https://www.sefaz.ba.gov.br/" },
+    CE: { aliquotaPercent: 3.0, cashDiscountPercent: 5, maxInstallmentsNoInterest: 5, cashDeadlineNote: "5% à vista (até 10% com Sua Nota Tem Valor).", installmentNote: "Até 5x mensais sem juros.", summary: "SEFAZ-CE (3%) concede 5% à vista ou até 5x sem juros.", portalUrl: "https://www.sefaz.ce.gov.br/" },
+    DF: { aliquotaPercent: 3.5, cashDiscountPercent: 10, maxInstallmentsNoInterest: 6, cashDeadlineNote: "10% em cota única.", installmentNote: "Até 6x mensais sem juros.", summary: "SEFAZ-DF (3,5%) oferece 10% à vista ou até 6x sem juros.", portalUrl: "https://www.receita.fazenda.df.gov.br/" },
+    ES: { aliquotaPercent: 2.0, cashDiscountPercent: 15, maxInstallmentsNoInterest: 6, cashDeadlineNote: "15% em cota única.", installmentNote: "Até 6x mensais sem juros.", summary: "SEFAZ-ES (2%) concede 15% à vista ou até 6x sem juros.", portalUrl: "https://sefaz.es.gov.br/" },
+    GO: { aliquotaPercent: 3.75, cashDiscountPercent: 8, maxInstallmentsNoInterest: 10, cashDeadlineNote: "8% em cota única.", installmentNote: "Até 10x mensais sem juros.", summary: "Economia-GO (3,75%) concede 8% à vista ou até 10x sem juros.", portalUrl: "https://www.economia.go.gov.br/" },
+    MA: { aliquotaPercent: 2.5, cashDiscountPercent: 10, maxInstallmentsNoInterest: 3, cashDeadlineNote: "10% em cota única até fevereiro.", installmentNote: "Até 3x mensais sem juros.", summary: "SEFAZ-MA (2,5%) oferece 10% à vista ou até 3x sem juros.", portalUrl: "https://sistemas1.sefaz.ma.gov.br/" },
+    MT: { aliquotaPercent: 3.0, cashDiscountPercent: 5, maxInstallmentsNoInterest: 8, cashDeadlineNote: "Até 5% em cota única antecipada.", installmentNote: "Até 8x mensais sem juros.", summary: "SEFAZ-MT (3%) concede até 5% à vista ou até 8x sem juros.", portalUrl: "https://www5.sefaz.mt.gov.br/" },
+    MS: { aliquotaPercent: 3.5, cashDiscountPercent: 15, maxInstallmentsNoInterest: 5, cashDeadlineNote: "15% em cota única em janeiro.", installmentNote: "Até 5x mensais sem juros.", summary: "SEFAZ-MS (3,5%) oferece 15% à vista ou até 5x sem juros.", portalUrl: "https://www.sefaz.ms.gov.br/" },
+    MG: { aliquotaPercent: 4.0, cashDiscountPercent: 3, maxInstallmentsNoInterest: 3, cashDeadlineNote: "3% em cota única (+3% Bom Pagador).", installmentNote: "Até 3x mensais sem juros.", summary: "SEF-MG (4%) concede 3% à vista (até 6% c/ Bom Pagador) ou até 3x sem juros.", portalUrl: "https://www.fazenda.mg.gov.br/" },
+    PA: { aliquotaPercent: 2.5, cashDiscountPercent: 5, maxInstallmentsNoInterest: 3, cashDeadlineNote: "5% base à vista (até 15% sem multas).", installmentNote: "Até 3x mensais sem juros.", summary: "SEFAZ-PA (2,5%) oferece 5% a 15% à vista ou até 3x sem juros.", portalUrl: "https://www.sefa.pa.gov.br/" },
+    PB: { aliquotaPercent: 2.5, cashDiscountPercent: 10, maxInstallmentsNoInterest: 3, cashDeadlineNote: "10% em cota única na 1ª parcela.", installmentNote: "Até 3x mensais sem juros.", summary: "SEFAZ-PB (2,5%) concede 10% à vista ou até 3x sem juros.", portalUrl: "https://www.sefaz.pb.gov.br/" },
+    PR: { aliquotaPercent: 1.9, cashDiscountPercent: 6, maxInstallmentsNoInterest: 5, cashDeadlineNote: "6% em cota única em janeiro.", installmentNote: "Até 5x mensais sem juros.", summary: "Receita-PR (1,9%) oferece 6% à vista ou até 5x sem juros.", portalUrl: "https://www.fazenda.pr.gov.br/" },
+    PE: { aliquotaPercent: 2.4, cashDiscountPercent: 7, maxInstallmentsNoInterest: 10, cashDeadlineNote: "7% em cota única antecipada.", installmentNote: "Até 10x mensais sem juros.", summary: "SEFAZ-PE (2,4%) oferece 7% à vista ou até 10x sem juros.", portalUrl: "https://www.sefaz.pe.gov.br/" },
+    PI: { aliquotaPercent: 2.5, cashDiscountPercent: 15, maxInstallmentsNoInterest: 3, cashDeadlineNote: "15% até janeiro (ou 10% até fevereiro).", installmentNote: "Até 3x mensais sem juros.", summary: "SEFAZ-PI (2,5%) oferece até 15% à vista ou até 3x sem juros.", portalUrl: "https://portal.sefaz.pi.gov.br/" },
+    RJ: { aliquotaPercent: 4.0, cashDiscountPercent: 3, maxInstallmentsNoInterest: 3, cashDeadlineNote: "3% em cota única.", installmentNote: "Até 3x mensais sem juros.", summary: "SEFAZ-RJ (4%) oferece 3% à vista ou até 3x sem juros.", portalUrl: "https://www.fazenda.rj.gov.br/" },
+    RN: { aliquotaPercent: 3.0, cashDiscountPercent: 5, maxInstallmentsNoInterest: 7, cashDeadlineNote: "5% em cota única na 1ª data.", installmentNote: "Até 7x mensais sem juros.", summary: "SET-RN (3%) concede 5% à vista ou até 7x sem juros.", portalUrl: "https://www.set.rn.gov.br/" },
+    RS: { aliquotaPercent: 3.0, cashDiscountPercent: 3, maxInstallmentsNoInterest: 6, cashDeadlineNote: "3% base (+ bônus Bom Motorista/Cidadão).", installmentNote: "Até 6x mensais sem juros.", summary: "SEFAZ-RS (3%) concede 3% base à vista ou até 6x sem juros.", portalUrl: "https://www.sefaz.rs.gov.br/" },
+    RO: { aliquotaPercent: 2.0, cashDiscountPercent: 10, maxInstallmentsNoInterest: 1, cashDeadlineNote: "10% à vista (60d antes) ou 5% (30d antes).", installmentNote: "Exercício atual apenas em cota única.", summary: "SEFIN-RO (2%) oferece até 10% à vista antecipada.", portalUrl: "https://www.sefin.ro.gov.br/" },
+    RR: { aliquotaPercent: 3.0, cashDiscountPercent: 10, maxInstallmentsNoInterest: 10, cashDeadlineNote: "10% em cota única até fevereiro.", installmentNote: "Até 10x mensais sem juros.", summary: "SEFAZ-RR (3%) oferece 10% à vista ou até 10x sem juros.", portalUrl: "https://www.sefaz.rr.gov.br/" },
+    SC: { aliquotaPercent: 2.0, cashDiscountPercent: 0, maxInstallmentsNoInterest: 3, cashDeadlineNote: "Sem desconto padrão na cota única.", installmentNote: "Até 3x mensais sem juros.", summary: "SEF-SC (2%) permite parcelamento em até 3x sem juros.", portalUrl: "https://www.sef.sc.gov.br/" },
+    SP: { aliquotaPercent: 4.0, cashDiscountPercent: 3, maxInstallmentsNoInterest: 5, cashDeadlineNote: "3% em cota única em janeiro.", installmentNote: "De 3x a 5x mensais sem juros.", summary: "SEFAZ-SP (4%) oferece 3% à vista ou até 5x sem juros.", portalUrl: "https://portal.fazenda.sp.gov.br/" },
+    SE: { aliquotaPercent: 2.5, cashDiscountPercent: 10, maxInstallmentsNoInterest: 1, cashDeadlineNote: "10% em cota única até março.", installmentNote: "Sem parcelamento direto sem juros pela SEFAZ.", summary: "SEFAZ-SE (2,5%) concede 10% à vista.", portalUrl: "https://www.sefaz.se.gov.br/" },
+    TO: { aliquotaPercent: 2.0, cashDiscountPercent: 10, maxInstallmentsNoInterest: 10, cashDeadlineNote: "10% em cota única em janeiro.", installmentNote: "Até 10x mensais sem juros.", summary: "SEFAZ-TO (2%) oferece 10% à vista ou até 10x sem juros.", portalUrl: "https://www.sefaz.to.gov.br/" },
+  };
+
+  app.post("/api/ipva-payment-options", (req, res) => {
+    const rawUf = typeof req.body?.stateUf === "string" ? req.body.stateUf.trim().toUpperCase() : "";
+    const parsedYear = Number(req.body?.year);
+
+    const rule = STATE_IPVA_RULES[rawUf];
+    if (!rule) {
+      return res.status(400).json({ error: "Estado (UF) inválido." });
+    }
+    if (!Number.isInteger(parsedYear) || parsedYear < 2020 || parsedYear > 2040) {
+      return res.status(400).json({ error: "Ano do IPVA inválido." });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        stateUf: rawUf,
+        year: parsedYear,
+        aliquotaPercent: rule.aliquotaPercent,
+        cashDiscountPercent: rule.cashDiscountPercent,
+        maxInstallmentsNoInterest: rule.maxInstallmentsNoInterest,
+        cashDeadlineNote: rule.cashDeadlineNote,
+        installmentNote: rule.installmentNote,
+        summary: `${rule.summary} Consulte sempre o portal oficial da SEFAZ-${rawUf} para confirmar datas do exercício ${parsedYear}.`,
+        sources: [{ title: `Portal Oficial SEFAZ-${rawUf}`, uri: rule.portalUrl }],
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  });
+
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({

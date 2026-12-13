@@ -2436,7 +2436,7 @@ export async function generateRentalContractPDF(
 
 export async function generatePaymentReceiptPDF(
   vehicle: Vehicle,
-  payment: { id: string; date: string; amount: number; weeklyBaseAmount?: number; tollAmount?: number }
+  payment: { id: string; date: string; amount: number; weeklyBaseAmount?: number; tollAmount?: number; isPartial?: boolean; originalAmount?: number }
 ): Promise<{ doc: jsPDF; fileName: string; pdfDataUrl: string; whatsappText: string }> {
   const doc = new jsPDF({
     orientation: 'p',
@@ -2463,11 +2463,11 @@ export async function generatePaymentReceiptPDF(
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(17);
-  doc.text('RECIBO DE PAGAMENTO DE LOCAÇÃO SEMANAL', 14, 15);
+  doc.text(payment.isPartial ? 'RECIBO DE PAGAMENTO PARCIAL' : 'RECIBO DE PAGAMENTO DE LOCAÇÃO SEMANAL', 14, 15);
 
   doc.setFontSize(10);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Comprovante Oficial de Quitação Semanal | Emitido em ${new Date().toLocaleDateString('pt-BR')}`, 14, 24);
+  doc.text(`Comprovante Oficial de Pagamento | Emitido em ${new Date().toLocaleDateString('pt-BR')}`, 14, 24);
 
   // Box Principal
   doc.setFillColor(248, 250, 252);
@@ -2477,14 +2477,14 @@ export async function generatePaymentReceiptPDF(
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text(`VALOR RECEBIDO: R$ ${formattedAmount}`, 20, 55);
+  doc.text(`VALOR RECEBIDO: R$ ${formattedAmount}${payment.isPartial ? ' (PARCIAL)' : ''}`, 20, 55);
 
   doc.setFontSize(10.5);
   doc.setFont('helvetica', 'normal');
   const bodyText =
     tollVal > 0
       ? `Recebemos de ${vehicle.driver || 'Locatário Responsável'} a importância de R$ ${formattedAmount} (Locação Semanal: R$ ${formattedBase} + Pedágio/Tag: R$ ${formattedToll}), referente ao veículo ${vehicle.brand} ${vehicle.model}, placa ${vehicle.plate}, na data de referência ${formattedDate}.`
-      : `Recebemos de ${vehicle.driver || 'Locatário Responsável'} a importância de R$ ${formattedAmount}, referente ao pagamento semanal da locação do veículo ${vehicle.brand} ${vehicle.model}, placa ${vehicle.plate}, na data de referência ${formattedDate}.`;
+      : `Recebemos de ${vehicle.driver || 'Locatário Responsável'} a importância de R$ ${formattedAmount}${payment.isPartial ? ' (pagamento parcial)' : ''}, referente ao pagamento semanal da locação do veículo ${vehicle.brand} ${vehicle.model}, placa ${vehicle.plate}, na data de referência ${formattedDate}.`;
   const splitBody = doc.splitTextToSize(bodyText, 170);
   doc.text(splitBody, 20, 67);
 
@@ -2495,7 +2495,7 @@ export async function generatePaymentReceiptPDF(
   doc.text(`• Veículo: ${vehicle.brand} ${vehicle.model} (${vehicle.color || 'Cor padrão'})`, 22, 95);
   doc.text(`• Placa: ${vehicle.plate}`, 22, 102);
   doc.text(`• Locatário / Motorista: ${vehicle.driver || 'Não informado'}`, 22, 109);
-  doc.text(`• Data do Pagamento: ${formattedDate}   |   Status: QUITADO / APROVADO`, 22, 116);
+  doc.text(`• Data do Pagamento: ${formattedDate}   |   Status: ${payment.isPartial ? 'PAGO PARCIAL' : 'QUITADO / APROVADO'}`, 22, 116);
   if (tollVal > 0) {
     doc.text(`• Composição: Semanal R$ ${formattedBase} + Pedágio / Tag R$ ${formattedToll}`, 22, 123);
   }
@@ -2515,7 +2515,10 @@ export async function generatePaymentReceiptPDF(
     tollVal > 0
       ? `\n💵 *Valor Semanal:* R$ ${formattedBase}\n🛣️ *Pedágio / Tag:* R$ ${formattedToll}\n💰 *Valor Total Pago:* R$ ${formattedAmount}`
       : `\n💰 *Valor Pago:* R$ ${formattedAmount}`;
-  const whatsappText = `✅ *RECIBO DE PAGAMENTO CONFIRMADO*\n\nOlá *${vehicle.driver || 'Motorista'}*!\nConfirmamos o recebimento do pagamento semanal:\n\n🚗 *Veículo:* ${vehicle.brand} ${vehicle.model} (${vehicle.plate})${whatsappBreakdown}\n📅 *Data:* ${formattedDate}\n📄 *Status:* Quitado com sucesso!\n\nObrigado pela pontualidade!`;
+  const statusLine = payment.isPartial
+    ? `📄 *Status:* Pagamento parcial confirmado`
+    : `📄 *Status:* Quitado com sucesso!`;
+  const whatsappText = `✅ *RECIBO DE PAGAMENTO${payment.isPartial ? ' PARCIAL' : ''} CONFIRMADO*\n\nOlá *${vehicle.driver || 'Motorista'}*!\nConfirmamos o recebimento do pagamento semanal${payment.isPartial ? ' (parcial)' : ''}:\n\n🚗 *Veículo:* ${vehicle.brand} ${vehicle.model} (${vehicle.plate})${whatsappBreakdown}\n📅 *Data:* ${formattedDate}\n${statusLine}\n\nObrigado pela pontualidade!`;
 
   return { doc, fileName, pdfDataUrl, whatsappText };
 }
