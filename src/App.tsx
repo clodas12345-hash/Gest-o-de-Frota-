@@ -967,6 +967,23 @@ export default function App() {
     [due30DayContracts]
   );
 
+  const expiringContracts = useMemo(() => {
+    const todayIso = getTodayIsoLocal();
+    const todayMs = new Date(`${todayIso}T12:00:00`).getTime();
+    const list: { vehicle: Vehicle; daysRemaining: number; endDateStr: string }[] = [];
+    vehicles.forEach((v) => {
+      if (!v.endDate) return;
+      const endMs = new Date(`${v.endDate}T12:00:00`).getTime();
+      if (isNaN(endMs)) return;
+      const daysRemaining = Math.ceil((endMs - todayMs) / (1000 * 60 * 60 * 24));
+      // Show when contract is expiring within 7 days or overdue by up to 30 days
+      if (daysRemaining <= 7 && daysRemaining >= -30) {
+        list.push({ vehicle: v, daysRemaining, endDateStr: v.endDate });
+      }
+    });
+    return list.sort((a, b) => a.daysRemaining - b.daysRemaining);
+  }, [vehicles]);
+
   // Monitoramento de prazo de 30 dias para Quitação, Lembretes Push e Pop-up de Devolução da Caução
   useEffect(() => {
     if (due30DayContracts.length === 0) return;
@@ -4823,6 +4840,73 @@ export default function App() {
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Marcar como Verificado</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Banner de Alerta: Contratos Vencendo ou Vencidos */}
+        {expiringContracts.length > 0 && (
+          <div className="p-4 rounded-2xl border flex flex-col md:flex-row items-start md:items-center justify-between gap-4 transition-all shadow-xl bg-gradient-to-r from-purple-950/70 via-indigo-950/60 to-purple-900/60 border-purple-500/40 shadow-purple-900/20">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl shrink-0 bg-purple-500/20 text-purple-300 border border-purple-500/30 animate-pulse">
+                <BellRing className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-xs font-bold text-white uppercase tracking-wider">
+                    📜 Alerta de Contratos Vencendo ({expiringContracts.length})
+                  </h3>
+                </div>
+                <div className="text-xs text-gray-200 mt-1 space-y-0.5">
+                  {expiringContracts.map(({ vehicle, daysRemaining, endDateStr }) => {
+                    const dateBR = new Date(`${endDateStr}T12:00:00`).toLocaleDateString('pt-BR');
+                    const badgeText =
+                      daysRemaining < 0
+                        ? `Vencido há ${Math.abs(daysRemaining)}d`
+                        : daysRemaining === 0
+                        ? `Vence Hoje`
+                        : `Vence em ${daysRemaining}d`;
+                    return (
+                      <div key={vehicle.id} className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-white">
+                          {vehicle.brand} {vehicle.model} ({vehicle.plate})
+                        </span>
+                        <span className="text-gray-300">• Motorista: {vehicle.driver || 'Não definido'}</span>
+                        <span className="text-purple-300 font-mono">• Término: {dateBR}</span>
+                        <span
+                          className={`text-[9px] font-black px-1.5 py-0.5 rounded ${
+                            daysRemaining <= 0
+                              ? 'bg-rose-500 text-white'
+                              : daysRemaining <= 3
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'bg-purple-500 text-white'
+                          }`}
+                        >
+                          {badgeText}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
+              <button
+                type="button"
+                onClick={() => {
+                  const firstVeh = expiringContracts[0]?.vehicle;
+                  if (firstVeh) {
+                    window.dispatchEvent(
+                      new CustomEvent('focus-vehicle', { detail: { vehicleId: firstVeh.id } })
+                    );
+                  }
+                }}
+                className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 shadow-md shadow-purple-600/20 cursor-pointer"
+              >
+                <Car className="w-4 h-4" />
+                <span>Ver Veículo / Renovar Contrato</span>
               </button>
             </div>
           </div>

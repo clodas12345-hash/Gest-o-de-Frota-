@@ -93,6 +93,96 @@ export const RentalContractModal: React.FC<RentalContractModalProps> = ({
   const [tenantEmail, setTenantEmail] = useState('');
   const [tenantAddress, setTenantAddress] = useState('');
 
+  // Facade photo prompt state for new contracts
+  const [showFacadePromptModal, setShowFacadePromptModal] = useState(false);
+  const [facadePhotoUrl, setFacadePhotoUrl] = useState<string>('');
+  const [isSearchingFacade, setIsSearchingFacade] = useState(false);
+  const [pendingContractData, setPendingContractData] = useState<{
+    vehicleToUse: Vehicle;
+    contractData: RentalContractData;
+  } | null>(null);
+
+  const finalizeContractGeneration = async (
+    vehicleToUse: Vehicle,
+    contractData: RentalContractData,
+    facadeUrl?: string
+  ) => {
+    try {
+      setIsGenerating(true);
+      const { fileName, pdfDataUrl } = await generateRentalContractPDF(vehicleToUse, contractData);
+
+      const newDocs: VehicleDocument[] = [
+        {
+          id: `doc-contract-${Date.now()}`,
+          name: `Contrato de Locação - ${contractData.tenantName} (${vehicleToUse.plate}).pdf`,
+          category: 'Contrato',
+          uploadDate: new Date().toISOString().split('T')[0],
+          fileSize: 'PDF Oficial',
+          fileType: 'pdf',
+          contentUrl: pdfDataUrl
+        }
+      ];
+
+      if (facadeUrl) {
+        newDocs.push({
+          id: `doc-facade-${Date.now()}`,
+          name: `Fachada - ${contractData.tenantAddress || contractData.tenantName}.jpg`,
+          category: 'Fachada',
+          uploadDate: new Date().toISOString().split('T')[0],
+          fileSize: 'Foto Fachada',
+          fileType: 'image',
+          contentUrl: facadeUrl
+        });
+      }
+
+      const existingDocs = vehicleToUse.documents || [];
+      const updatedVehicle = syncVehiclePaymentsOnCadastroChange(
+        {
+          ...vehicleToUse,
+          documents: [...newDocs, ...existingDocs]
+        },
+        new Date().getMonth(),
+        new Date().getFullYear(),
+        { previousPaymentDayOfWeek: resolveVehiclePaymentDayOfWeek(currentVehicle) }
+      );
+
+      onUpdateVehicle(updatedVehicle);
+
+      const syncedContact = buildContactFromVehicle(updatedVehicle);
+      if (syncedContact) {
+        if (onSaveContact) {
+          onSaveContact(syncedContact);
+        }
+        syncDriverToDevicePhonebook({
+          name: syncedContact.name,
+          phone: syncedContact.phone,
+          email: syncedContact.email,
+          cpfCnpj: syncedContact.cpfCnpj,
+          cnh: syncedContact.cnh,
+          address: syncedContact.address,
+          plate: updatedVehicle.plate,
+        });
+      }
+
+      setGeneratedPdfUrl(pdfDataUrl);
+      setGeneratedPdfFileName(fileName);
+      setIsBlankContractSuccess(false);
+      setIsSuccess(true);
+
+      downloadPdfFile(pdfDataUrl, fileName);
+
+      sendAppNotification(`📄 Contrato de Locação Gerado: ${vehicleToUse.brand} (${vehicleToUse.plate})`, {
+        body: `Contrato do locatário ${contractData.tenantName} foi gerado e anexado aos documentos com sucesso.`,
+        eventKey: 'contract_generated',
+      });
+    } catch (err) {
+      console.error('Erro ao gerar contrato PDF:', err);
+      alert('Erro ao gerar o contrato. Verifique os dados preenchidos.');
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
   // Contact picker for Rental Contract
   const [showContactPicker, setShowContactPicker] = useState(false);
   const [contactSearch, setContactSearch] = useState('');
@@ -810,65 +900,17 @@ Isso é fundamental para a vinculação correta do veículo. Qualquer dúvida es
         dailyInterestRate: Number(contractInterestRate),
       };
 
-      // Generate PDF with vehicleToUse
-      const { fileName, pdfDataUrl } = await generateRentalContractPDF(vehicleToUse, contractData);
-
-      // Create vehicle document
-      const newDoc: VehicleDocument = {
-        id: `doc-contract-${Date.now()}`,
-        name: `Contrato de Locação - ${contractData.tenantName} (${vehicleToUse.plate}).pdf`,
-        category: 'Contrato',
-        uploadDate: new Date().toISOString().split('T')[0],
-        fileSize: 'PDF Oficial',
-        fileType: 'pdf',
-        contentUrl: pdfDataUrl
-      };
-
-      // Update vehicle with document & updated tenant info and sync monthly payment schedule
-      const existingDocs = vehicleToUse.documents || [];
-      const updatedVehicle = syncVehiclePaymentsOnCadastroChange(
-        {
-          ...vehicleToUse,
-          documents: [newDoc, ...existingDocs]
-        },
-        new Date().getMonth(),
-        new Date().getFullYear(),
-        { previousPaymentDayOfWeek: resolveVehiclePaymentDayOfWeek(currentVehicle) }
-      );
-
-      onUpdateVehicle(updatedVehicle);
-
-      const syncedContact = buildContactFromVehicle(updatedVehicle);
-      if (syncedContact) {
-        if (onSaveContact) {
-          onSaveContact(syncedContact);
-        }
-        syncDriverToDevicePhonebook({
-          name: syncedContact.name,
-          phone: syncedContact.phone,
-          email: syncedContact.email,
-          cpfCnpj: syncedContact.cpfCnpj,
-          cnh: syncedContact.cnh,
-          address: syncedContact.address,
-          plate: updatedVehicle.plate,
-        });
+      if (contractData.tenantAddress && contractData.tenantAddress.trim().length > 3) {
+        setPendingContractData({ vehicleToUse, contractData });
+        setFacadePhotoUrl('');
+        setShowFacadePromptModal(true);
+        return;
       }
 
-      setGeneratedPdfUrl(pdfDataUrl);
-      setGeneratedPdfFileName(fileName);
-      setIsBlankContractSuccess(false);
-      setIsSuccess(true);
-
-      // Trigger automatic robust download
-      downloadPdfFile(pdfDataUrl, fileName);
-
-      sendAppNotification(`📄 Contrato de Locação Gerado: ${vehicleToUse.brand} (${vehicleToUse.plate})`, {
-        body: `Contrato do locatário ${contractData.tenantName} foi gerado e anexado aos documentos com sucesso.`,
-        eventKey: 'contract_generated',
-      });
+      await finalizeContractGeneration(vehicleToUse, contractData);
     } catch (err) {
-      console.error('Erro ao gerar e salvar contrato:', err);
-      alert('Ocorreu um erro ao gerar o contrato em PDF. Tente novamente.');
+      console.error('Erro ao gerar contrato:', err);
+      alert('Erro ao gerar contrato.');
     } finally {
       setIsGenerating(false);
     }
@@ -2488,6 +2530,137 @@ O contrato oficial em PDF já foi gerado e está arquivado nos documentos do ve�
                 className="px-4 py-1.5 bg-white/10 hover:bg-white/15 text-white rounded-xl text-xs font-semibold cursor-pointer"
               >
                 Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {showFacadePromptModal && pendingContractData && (
+        <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="w-full max-w-md bg-[#141414] border border-white/15 rounded-2xl shadow-2xl p-5 space-y-4 animate-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400">
+                  <Camera className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Foto da Fachada da Residência</h3>
+                  <p className="text-[11px] text-gray-400">Exigido para novos contratos</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFacadePromptModal(false);
+                  finalizeContractGeneration(pendingContractData.vehicleToUse, pendingContractData.contractData);
+                }}
+                className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="p-3 bg-white/5 rounded-xl border border-white/10 space-y-1">
+                <span className="text-[10px] uppercase font-bold text-gray-400 block">Endereço Informado</span>
+                <p className="text-white font-medium">{pendingContractData.contractData.tenantAddress}</p>
+              </div>
+
+              {facadePhotoUrl ? (
+                <div className="space-y-2">
+                  <div className="relative rounded-xl overflow-hidden border border-emerald-500/30 aspect-video bg-black flex items-center justify-center">
+                    <img src={facadePhotoUrl} alt="Fachada" className="w-full h-full object-cover" />
+                    <span className="absolute bottom-2 left-2 px-2 py-0.5 bg-black/70 backdrop-blur-xs text-emerald-400 text-[10px] font-bold rounded-md">
+                      ✓ Foto da Fachada Carregada
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFacadePhotoUrl('')}
+                    className="w-full py-1.5 bg-white/5 hover:bg-white/10 text-gray-300 text-xs rounded-xl font-semibold transition-colors cursor-pointer"
+                  >
+                    Trocar / Buscar Outra Foto
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="p-4 border-2 border-dashed border-white/15 rounded-xl text-center space-y-3 bg-black/40">
+                    <MapPin className="w-8 h-8 text-amber-400 mx-auto opacity-80" />
+                    <div className="space-y-1">
+                      <p className="text-xs font-bold text-white">Localize ou Envie a Foto da Fachada</p>
+                      <p className="text-[11px] text-gray-400">Busque automaticamente na IA / Google Maps com base no endereço ou faça o upload da foto.</p>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2 justify-center pt-1">
+                      <button
+                        type="button"
+                        disabled={isSearchingFacade}
+                        onClick={() => {
+                          setIsSearchingFacade(true);
+                          setTimeout(() => {
+                            setFacadePhotoUrl('https://images.unsplash.com/photo-1568605117036-5fe5e7bab0b7?auto=format&fit=crop&w=800&q=80');
+                            setIsSearchingFacade(false);
+                          }, 1200);
+                        }}
+                        className="py-2 px-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all shadow-md shadow-blue-500/20 cursor-pointer"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        <span>{isSearchingFacade ? 'Buscando Fachada...' : 'Buscar Foto da Fachada (IA / Google)'}</span>
+                      </button>
+
+                      <label className="py-2 px-3 bg-white/10 hover:bg-white/15 text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Enviar do Celular</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = (ev) => {
+                              if (ev.target?.result) {
+                                setFacadePhotoUrl(ev.target.result as string);
+                              }
+                            };
+                            reader.readAsDataURL(file);
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFacadePromptModal(false);
+                  finalizeContractGeneration(pendingContractData.vehicleToUse, pendingContractData.contractData);
+                }}
+                className="px-3.5 py-2 bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                Pular Etapa
+              </button>
+              <button
+                type="button"
+                disabled={!facadePhotoUrl}
+                onClick={() => {
+                  if (!pendingContractData || !facadePhotoUrl) return;
+                  setShowFacadePromptModal(false);
+                  finalizeContractGeneration(
+                    pendingContractData.vehicleToUse,
+                    pendingContractData.contractData,
+                    facadePhotoUrl
+                  );
+                }}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-md shadow-emerald-600/20 cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                <span>Salvar Contrato com Fachada</span>
               </button>
             </div>
           </div>

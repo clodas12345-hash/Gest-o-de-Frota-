@@ -608,6 +608,7 @@ export const VehicleCard: React.FC<VehicleCardProps> = ({
     .sort((a, b) => (a.date || '').localeCompare(b.date || ''))[0];
   const [activeTab, setActiveTab] = useState<'financeiro' | 'pagamentos' | 'manutencao' | 'vistorias' | 'documentos' | 'pneus' | 'sinistros' | 'multas'>('financeiro');
   const [isCaucaoExpanded, setIsCaucaoExpanded] = useState(true);
+  const [isDespesasFixasExpanded, setIsDespesasFixasExpanded] = useState(false);
   const [isContractExpanded, setIsContractExpanded] = useState(true);
   const [isAgendaExpanded, setIsAgendaExpanded] = useState(true);
   const [isVistoriaExpanded, setIsVistoriaExpanded] = useState(true);
@@ -4306,12 +4307,33 @@ _Enviado via sistema de gestão de frota._`;
 
               {/* Saídas / Despesas */}
               <div className="space-y-3 pt-3 border-t border-white/5">
-                <span className="text-[10px] font-bold text-rose-400/90 uppercase tracking-wider block">
-                  Despesas Fixas (-)
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsDespesasFixasExpanded(!isDespesasFixasExpanded)}
+                  className="flex justify-between items-center w-full text-left font-bold text-rose-400/90 gap-2 uppercase tracking-wider text-[10px] hover:text-rose-300 transition-colors cursor-pointer py-0.5"
+                  title="Clique para alternar Despesas Fixas"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <span>Despesas Fixas (-)</span>
+                    {(() => {
+                      const totalFixas = (financiamento || 0) + (seguro || 0) + (ipva || 0) + (manutencaoPreventiva || 0) + (vehicle.extraExpenses || []).reduce((acc, ex) => acc + (ex.value || 0), 0) + (custoExtra || 0);
+                      return totalFixas > 0 ? (
+                        <span className="font-mono text-rose-400 text-xs font-black normal-case">
+                          ({formatBRL(totalFixas)})
+                        </span>
+                      ) : (
+                        <span className="text-gray-500 text-[10px] normal-case font-normal">(R$ 0,00)</span>
+                      );
+                    })()}
+                  </span>
+                  <span className="flex items-center gap-1 text-[10px] text-rose-400 font-semibold bg-rose-500/10 hover:bg-rose-500/20 px-2 py-0.5 rounded-md border border-rose-500/15 shrink-0">
+                    {isDespesasFixasExpanded ? 'Recolher' : 'Expandir'}
+                    {isDespesasFixasExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                  </span>
+                </button>
 
-                {/* Lista de Despesas Fixas */}
-                <div className="pl-2 space-y-2 border-l-2 border-white/10 text-xs">
+                {isDespesasFixasExpanded && (
+                  <div className="pl-2 space-y-2 border-l-2 border-white/10 text-xs">
                   {/* Financiamento */}
                   <div className="py-0.5 text-gray-400 hover:text-white transition-colors">
                     <div className="flex items-center justify-between gap-2">
@@ -4664,6 +4686,7 @@ _Enviado via sistema de gestão de frota._`;
                     </div>
                   )}
                 </div>
+                )}
 
                 {/* Manutenções do Mês */}
                 {vehicleMaintenancesInCurrentMonth.length > 0 && (
