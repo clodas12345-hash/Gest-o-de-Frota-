@@ -43,6 +43,10 @@ public class PrintPlugin extends Plugin {
                         return;
                     }
 
+                    PrintAttributes printAttributes = new PrintAttributes.Builder()
+                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                        .build();
+
                     if (html != null && !html.isEmpty()) {
                         // Create temporary WebView to render HTML and feed directly to Android PrintManager
                         final WebView printWebView = new WebView(getContext());
@@ -51,14 +55,14 @@ public class PrintPlugin extends Plugin {
                             public void onPageFinished(WebView view, String url) {
                                 super.onPageFinished(view, url);
                                 PrintDocumentAdapter printAdapter = printWebView.createPrintDocumentAdapter(jobName);
-                                printManager.print(jobName, printAdapter, new PrintAttributes.Builder().build());
+                                printManager.print(jobName, printAdapter, printAttributes);
                             }
                         });
                         printWebView.loadDataWithBaseURL("https://localhost/", html, "text/html", "UTF-8", null);
                     } else {
                         // Fallback: print from current bridge webview
                         PrintDocumentAdapter printAdapter = getBridge().getWebView().createPrintDocumentAdapter(jobName);
-                        printManager.print(jobName, printAdapter, new PrintAttributes.Builder().build());
+                        printManager.print(jobName, printAdapter, printAttributes);
                     }
 
                     JSObject ret = new JSObject();

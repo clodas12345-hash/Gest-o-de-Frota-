@@ -211,6 +211,113 @@ function isPdfAttachment(url: string, fileType?: string, fileName?: string): boo
   return false;
 }
 
+const PDF_MARGIN_L = 15;
+const PDF_CONTENT_W = 180; // 210mm A4 - 15mm left - 15mm right (x: 15..195)
+const PDF_RIGHT_X = 195;
+const PDF_MAX_Y = 276;
+
+function fitSingleLineFontSize(
+  doc: jsPDF,
+  text: string,
+  maxWidth: number,
+  startSize: number,
+  minSize = 6.5
+): number {
+  let size = startSize;
+  doc.setFontSize(size);
+  while (size > minSize && doc.getTextWidth(text) > maxWidth) {
+    size = Number((size - 0.5).toFixed(1));
+    doc.setFontSize(size);
+  }
+  return size;
+}
+
+function drawWrappedText(
+  doc: jsPDF,
+  text: string,
+  x: number,
+  startY: number,
+  maxWidth: number,
+  lineHeight = 4.6,
+  maxY = PDF_MAX_Y
+): number {
+  let y = startY;
+  const lines = doc.splitTextToSize(String(text || ''), maxWidth) as string[];
+  for (const line of lines) {
+    if (y > maxY) {
+      doc.addPage();
+      y = 16;
+    }
+    doc.text(line, x, y);
+    y += lineHeight;
+  }
+  return y;
+}
+
+function drawTwoColFields(
+  doc: jsPDF,
+  rows: Array<[string, string]>,
+  startY: number,
+  opts?: {
+    leftX?: number;
+    rightX?: number;
+    leftMaxX?: number;
+    rightMaxX?: number;
+    lineHeight?: number;
+    rowGap?: number;
+    maxY?: number;
+  }
+): number {
+  const leftX = opts?.leftX ?? PDF_MARGIN_L;
+  const rightX = opts?.rightX ?? 108;
+  const leftMaxX = opts?.leftMaxX ?? 104;
+  const rightMaxX = opts?.rightMaxX ?? PDF_RIGHT_X;
+  const lineHeight = opts?.lineHeight ?? 4.6;
+  const rowGap = opts?.rowGap ?? 1.2;
+  const maxY = opts?.maxY ?? PDF_MAX_Y;
+
+  let y = startY;
+  for (let i = 0; i < rows.length; i += 2) {
+    const pair = [rows[i], rows[i + 1]];
+    const prepared = pair.map((item, colIdx) => {
+      if (!item) return null;
+      const [lbl, val] = item;
+      const xPos = colIdx === 0 ? leftX : rightX;
+      const maxX = colIdx === 0 ? leftMaxX : rightMaxX;
+      doc.setFont('helvetica', 'bold');
+      const lblWidth = doc.getTextWidth(lbl);
+      const gap = 2.2;
+      const valX = xPos + lblWidth + gap;
+      const availW = Math.max(22, maxX - valX);
+      doc.setFont('helvetica', 'normal');
+      const valLines = doc.splitTextToSize(String(val ?? ''), availW) as string[];
+      return { lbl, xPos, valX, valLines };
+    });
+
+    const maxLines = Math.max(
+      prepared[0]?.valLines.length || 1,
+      prepared[1]?.valLines.length || 1
+    );
+    if (y + maxLines * lineHeight > maxY) {
+      doc.addPage();
+      y = 16;
+    }
+
+    prepared.forEach((cell) => {
+      if (!cell) return;
+      doc.setFont('helvetica', 'bold');
+      doc.text(cell.lbl, cell.xPos, y);
+      doc.setFont('helvetica', 'normal');
+      cell.valLines.forEach((line, lIdx) => {
+        doc.text(line, cell.valX, y + lIdx * lineHeight);
+      });
+    });
+
+    y += maxLines * lineHeight + rowGap;
+  }
+  return y;
+}
+
 async function renderAttachmentIntoPdf(
   doc: jsPDF,
   url: string,
@@ -220,18 +327,16 @@ async function renderAttachmentIntoPdf(
 ): Promise<number> {
   if (!url) return startY;
   let y = startY;
-  const x = options?.x ?? 18;
-  const maxW = options?.maxW ?? 174;
-  const maxH = options?.maxH ?? 210;
+  const x = options?.x ?? PDF_MARGIN_L;
+  const maxW = options?.maxW ?? PDF_CONTENT_W;
+  const maxH = options?.maxH ?? 205;
 
   if (isPdfAttachment(url, options?.fileType, options?.fileName)) {
     const pages = await pdfDataUrlToImages(url);
     if (pages.length === 0) {
-      if (y > 272) { doc.addPage(); y = 15; }
       doc.setFont('helvetica', 'italic');
       doc.setFontSize(8);
-      doc.text(`[Anexo PDF: ${label} — não foi possível renderizar visualmente]`, x, y);
-      return y + 6;
+      return drawWrappedText(doc, `[Anexo PDF: ${label} — não foi possível renderizar visualmente]`, x, y, maxW, 4.5);
     }
 
     for (let i = 0; i < pages.length; i++) {
@@ -244,16 +349,20 @@ async function renderAttachmentIntoPdf(
         drawW = drawH / ratio;
       }
 
-      if (y + drawH + 10 > 282) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8);
+      const labelText = `${label}${pages.length > 1 ? ` (Página ${i + 1}/${pages.length})` : ''}`;
+      const labelLines = doc.splitTextToSize(labelText, maxW) as string[];
+      const labelH = labelLines.length * 3.8 + 1;
+
+      if (y + drawH + labelH + 6 > 280) {
         doc.addPage();
         y = 15;
       }
 
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(8);
       doc.setTextColor(100, 116, 139);
-      doc.text(`${label}${pages.length > 1 ? ` (Página ${i + 1}/${pages.length})` : ''}`, x, y);
-      y += 4;
+      doc.text(labelLines, x, y);
+      y += labelH;
 
       try {
         doc.setDrawColor(203, 213, 225);
@@ -281,16 +390,19 @@ async function renderAttachmentIntoPdf(
     drawW = drawH / ratio;
   }
 
-  if (y + drawH + 10 > 282) {
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  const imgLabelLines = doc.splitTextToSize(label, maxW) as string[];
+  const imgLabelH = imgLabelLines.length * 3.8 + 1;
+
+  if (y + drawH + imgLabelH + 6 > 280) {
     doc.addPage();
     y = 15;
   }
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
-  doc.text(label, x, y);
-  y += 4;
+  doc.text(imgLabelLines, x, y);
+  y += imgLabelH;
 
   try {
     doc.setDrawColor(203, 213, 225);
@@ -337,32 +449,33 @@ export async function generateVehiclePDF(
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(15);
-  doc.text('RELATÓRIO FINAL DE CONTRATO - ENCERRAMENTO DE LOCAÇÃO', 14, 12);
+  fitSingleLineFontSize(doc, 'RELATÓRIO FINAL DE CONTRATO - ENCERRAMENTO DE LOCAÇÃO', PDF_CONTENT_W, 14, 10);
+  doc.text('RELATÓRIO FINAL DE CONTRATO - ENCERRAMENTO DE LOCAÇÃO', PDF_MARGIN_L, 12);
 
-  doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Pasta: Contratos Finalizados | Data de Encerramento: ${formattedNow}`, 14, 20);
+  const subtitleV = `Pasta: Contratos Finalizados | Data de Encerramento: ${formattedNow}`;
+  fitSingleLineFontSize(doc, subtitleV, PDF_CONTENT_W, 9, 7);
+  doc.text(subtitleV, PDF_MARGIN_L, 20);
 
   y = 36;
 
   // Section 1: Dados do Veículo
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('1. DADOS IDENTIFICADORES DO VEÍCULO', 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text('1. DADOS IDENTIFICADORES DO VEÍCULO', PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
 
-  doc.setFontSize(10);
+  doc.setFontSize(9.2);
   doc.setTextColor(textColor[0], textColor[1], textColor[2]);
 
   const payments = (vehicle.weeklyPayments || []).filter(isWeeklyPaymentPaid);
   const totalPaid = payments.reduce((acc, p) => acc + p.amount, 0);
 
-  const vehicleFields = [
+  const vehicleFields: Array<[string, string]> = [
     [`Marca / Modelo:`, `${vehicle.brand} ${vehicle.model}`],
     [`Placa:`, `${vehicle.plate}`],
     [`Ano / Cor:`, `${vehicle.year} / ${vehicle.color}`],
@@ -373,30 +486,19 @@ export async function generateVehiclePDF(
     [`Seguro / IPVA:`, `R$ ${(vehicle.seguro || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} / R$ ${(vehicle.ipva || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`]
   ];
 
-  vehicleFields.forEach((field, i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const xPos = col === 0 ? 18 : 110;
-    const yPos = y + (row * 6);
-
-    doc.setFont('helvetica', 'bold');
-    doc.text(field[0], xPos, yPos);
-    doc.setFont('helvetica', 'normal');
-    doc.text(field[1], xPos + doc.getTextWidth(field[0]) + 2, yPos);
-  });
-
-  y += (Math.ceil(vehicleFields.length / 2) * 6) + 6;
+  y = drawTwoColFields(doc, vehicleFields, y, { leftX: PDF_MARGIN_L + 2, rightX: 108, leftMaxX: 105, rightMaxX: PDF_RIGHT_X - 1 });
+  y += 4;
 
   // Section 2: Dados do Locatário / Motorista + CNH & Comprovante de Endereço
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('2. DADOS E ANEXOS DO LOCATÁRIO / MOTORISTA', 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text('2. DADOS E ANEXOS DO LOCATÁRIO / MOTORISTA', PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
-  doc.setFontSize(9.5);
+  doc.setFontSize(9.2);
   doc.setTextColor(textColor[0], textColor[1], textColor[2]);
 
   const driverFields: [string, string][] = [
@@ -408,27 +510,16 @@ export async function generateVehiclePDF(
     [`Data Início Locação:`, vehicle.startDate ? new Date(vehicle.startDate + 'T12:00:00').toLocaleDateString('pt-BR') : 'Não informada'],
   ];
 
-  driverFields.forEach((field, i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const xPos = col === 0 ? 18 : 110;
-    const yPos = y + (row * 6);
-
-    doc.setFont('helvetica', 'bold');
-    doc.text(field[0], xPos, yPos);
-    doc.setFont('helvetica', 'normal');
-    doc.text(field[1], xPos + doc.getTextWidth(field[0]) + 2, yPos);
-  });
-
-  y += (Math.ceil(driverFields.length / 2) * 6) + 2;
+  y = drawTwoColFields(doc, driverFields, y, { leftX: PDF_MARGIN_L + 2, rightX: 108, leftMaxX: 105, rightMaxX: PDF_RIGHT_X - 1 });
+  y += 1;
 
   if (vehicle.tenantAddress) {
     doc.setFont('helvetica', 'bold');
-    doc.text('Endereço:', 18, y);
+    doc.text('Endereço:', PDF_MARGIN_L + 2, y);
+    const addrLabelW = doc.getTextWidth('Endereço: ');
     doc.setFont('helvetica', 'normal');
-    const addrLines = doc.splitTextToSize(vehicle.tenantAddress, 155);
-    doc.text(addrLines, 38, y);
-    y += addrLines.length * 5 + 2;
+    y = drawWrappedText(doc, vehicle.tenantAddress, PDF_MARGIN_L + 2 + addrLabelW, y, PDF_CONTENT_W - 4 - addrLabelW, 4.6);
+    y += 1.5;
   }
 
   if (vehicle.driverCnhPhotoUrl) {
@@ -443,36 +534,52 @@ export async function generateVehiclePDF(
 
   // Section 3: Histórico Financeiro, Pagamentos e Acerto da Caução
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('3. HISTÓRICO DE PAGAMENTOS E ACERTO DE CAUÇÃO', 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text('3. HISTÓRICO DE PAGAMENTOS E ACERTO DE CAUÇÃO', PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
+  doc.setFontSize(9.2);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(textColor[0], textColor[1], textColor[2]);
 
   const totalPaidPromises = (vehicle.promisePayments || []).filter(p => p.isPaid).reduce((acc, p) => acc + (p.amount || 0), 0);
   const totalPromises = (vehicle.promisePayments || []).reduce((acc, p) => acc + (p.amount || 0), 0);
 
-  doc.text(`Caução Inicial: R$ ${(vehicle.caucaoValor || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} | Promessas de Caução: R$ ${totalPromises.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (Pagas: R$ ${totalPaidPromises.toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`, 18, y);
-  y += 5.5;
-  doc.text(`Total de parcelas semanais pagas registradas: R$ ${totalPaid.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (${payments.length} parcela(s))`, 18, y);
-  y += 6;
+  y = drawWrappedText(
+    doc,
+    `Caução Inicial: R$ ${(vehicle.caucaoValor || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} | Promessas de Caução: R$ ${totalPromises.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (Pagas: R$ ${totalPaidPromises.toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`,
+    PDF_MARGIN_L + 2,
+    y,
+    PDF_CONTENT_W - 4,
+    5
+  );
+  y = drawWrappedText(
+    doc,
+    `Total de parcelas semanais pagas registradas: R$ ${totalPaid.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (${payments.length} parcela(s))`,
+    PDF_MARGIN_L + 2,
+    y,
+    PDF_CONTENT_W - 4,
+    5
+  );
+  y += 2;
 
   // Payments table header
   doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.rect(14, y, 182, 6, 'F');
-  doc.text('Data Pagamento', 18, y + 4.5);
-  doc.text('Valor Pago (R$)', 80, y + 4.5);
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 6, 'F');
+  doc.text('Data Pagamento', PDF_MARGIN_L + 3, y + 4.4);
+  doc.text('Valor Pago (R$)', 80, y + 4.4);
 
   y += 6;
   doc.setTextColor(textColor[0], textColor[1], textColor[2]);
   doc.setFont('helvetica', 'normal');
 
   if (payments.length === 0) {
-    doc.text('Nenhum pagamento confirmado registrado.', 18, y + 5);
+    doc.text('Nenhum pagamento confirmado registrado.', PDF_MARGIN_L + 3, y + 5);
     y += 8;
   } else {
     payments.forEach((p, idx) => {
@@ -482,10 +589,10 @@ export async function generateVehiclePDF(
       }
       if (idx % 2 === 1) {
         doc.setFillColor(248, 250, 252);
-        doc.rect(14, y, 182, 5.5, 'F');
+        doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 5.5, 'F');
       }
       const dateStr = new Date((p.paidDate || p.date) + 'T12:00:00').toLocaleDateString('pt-BR');
-      doc.text(dateStr, 18, y + 4);
+      doc.text(dateStr, PDF_MARGIN_L + 3, y + 4);
       doc.text(`R$ ${p.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 80, y + 4);
       y += 5.5;
     });
@@ -497,11 +604,11 @@ export async function generateVehiclePDF(
     y += 5;
     if (y > 235) { doc.addPage(); y = 15; }
     doc.setFillColor(254, 249, 195);
-    doc.rect(14, y, 182, 6.5, 'F');
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 6.5, 'F');
     doc.setTextColor(133, 77, 14);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.text('RESUMO DO ACERTO DA CAUÇÃO NA DEVOLUÇÃO', 18, y + 4.5);
+    doc.text('RESUMO DO ACERTO DA CAUÇÃO NA DEVOLUÇÃO', PDF_MARGIN_L + 3, y + 4.5);
     y += 9;
 
     doc.setFontSize(9);
@@ -518,26 +625,30 @@ export async function generateVehiclePDF(
     settlementRows.forEach(([k, v], idx) => {
       if (y > 270) { doc.addPage(); y = 15; }
       const col = idx % 2;
-      const xPos = col === 0 ? 18 : 108;
+      const xPos = col === 0 ? 17 : 108;
       doc.setFont('helvetica', 'bold');
+      const kw = doc.getTextWidth(k);
       doc.text(k, xPos, y);
       doc.setFont('helvetica', 'normal');
-      doc.text(v, xPos + 50, y);
+      doc.text(v, Math.max(xPos + 48, xPos + kw + 2), y);
       if (col === 1 || idx === settlementRows.length - 1) y += 5;
     });
     if (s.observacoesAcerto) {
       doc.setFont('helvetica', 'italic');
-      doc.text(`Obs. Acerto: ${s.observacoesAcerto}`, 18, y);
-      y += 5.5;
+      y = drawWrappedText(doc, `Obs. Acerto: ${s.observacoesAcerto}`, 17, y, PDF_CONTENT_W - 4, 4.6);
+      y += 1;
     }
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(s.saldoFinal >= 0 ? 5 : 190, s.saldoFinal >= 0 ? 150 : 18, s.saldoFinal >= 0 ? 105 : 60);
-    doc.text(
+    y = drawWrappedText(
+      doc,
       `${s.saldoFinal >= 0 ? 'SALDO A DEVOLVER AO LOCATÁRIO' : 'SALDO DEVEDOR DO LOCATÁRIO'}: R$ ${Math.abs(s.saldoFinal).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
-      18,
-      y + 1
+      17,
+      y + 1,
+      PDF_CONTENT_W - 4,
+      5
     );
-    y += 7;
+    y += 3;
     doc.setTextColor(textColor[0], textColor[1], textColor[2]);
   }
 
@@ -556,11 +667,11 @@ export async function generateVehiclePDF(
   const vehSinistros = (options?.sinistroLogs || []).filter((s) => s.vehicleId === vehicle.id);
 
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('4. MANUTENÇÕES E DESPESAS', 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text('4. MANUTENÇÕES E DESPESAS', PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
   doc.setFontSize(9);
@@ -570,23 +681,29 @@ export async function generateVehiclePDF(
   const totalMaintCost = vehMaint.reduce((acc, m) => acc + m.cost, 0);
   const totalExpCost = vehExp.reduce((acc, e) => acc + e.cost, 0);
 
-  doc.text(`Total em Manutenções (${vehMaint.length} registro(s)): R$ ${totalMaintCost.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 18, y);
+  doc.text(`Total em Manutenções (${vehMaint.length} registro(s)): R$ ${totalMaintCost.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 17, y);
   y += 5;
-  doc.text(`Total em Despesas Eventuais (${vehExp.length} registro(s)): R$ ${totalExpCost.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 18, y);
+  doc.text(`Total em Despesas Eventuais (${vehExp.length} registro(s)): R$ ${totalExpCost.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 17, y);
   y += 8;
 
   if (vehMaint.length > 0) {
     doc.setFont('helvetica', 'bold');
-    doc.text('Registros de Manutenção:', 18, y);
+    doc.text('Registros de Manutenção:', 17, y);
     y += 5;
     doc.setFont('helvetica', 'normal');
     vehMaint.forEach((m) => {
-      if (y > 270) { doc.addPage(); y = 15; }
       let extraInfo = '';
       if (m.boNumber) extraInfo += ` [B.O.: ${m.boNumber}]`;
       if (m.partsReplaced) extraInfo += ` [Peças: ${m.partsReplaced}]`;
-      doc.text(`• ${m.date ? new Date(m.date + 'T12:00:00').toLocaleDateString('pt-BR') : 'S/D'} - [${m.type}] ${m.description}${extraInfo} (R$ ${(m.cost || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`, 22, y);
-      y += 5.5;
+      y = drawWrappedText(
+        doc,
+        `• ${m.date ? new Date(m.date + 'T12:00:00').toLocaleDateString('pt-BR') : 'S/D'} - [${m.type}] ${m.description}${extraInfo} (R$ ${(m.cost || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`,
+        19,
+        y,
+        PDF_CONTENT_W - 6,
+        4.6
+      );
+      y += 0.8;
     });
     y += 3;
   }
@@ -594,13 +711,19 @@ export async function generateVehiclePDF(
   if (vehExp.length > 0) {
     if (y > 265) { doc.addPage(); y = 15; }
     doc.setFont('helvetica', 'bold');
-    doc.text('Despesas Eventuais / Pedágios / Taxas:', 18, y);
+    doc.text('Despesas Eventuais / Pedágios / Taxas:', 17, y);
     y += 5;
     doc.setFont('helvetica', 'normal');
     vehExp.forEach((e) => {
-      if (y > 270) { doc.addPage(); y = 15; }
-      doc.text(`• ${e.date ? new Date(e.date + 'T12:00:00').toLocaleDateString('pt-BR') : 'S/D'} - [${e.category}] ${e.description || '-'} (R$ ${(e.cost || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`, 22, y);
-      y += 5.5;
+      y = drawWrappedText(
+        doc,
+        `• ${e.date ? new Date(e.date + 'T12:00:00').toLocaleDateString('pt-BR') : 'S/D'} - [${e.category}] ${e.description || '-'} (R$ ${(e.cost || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`,
+        19,
+        y,
+        PDF_CONTENT_W - 6,
+        4.6
+      );
+      y += 0.8;
     });
     y += 3;
   }
@@ -610,11 +733,11 @@ export async function generateVehiclePDF(
   if (vehFines.length > 0 || vehSinistros.length > 0) {
     if (y > 240) { doc.addPage(); y = 15; }
     doc.setFillColor(241, 245, 249);
-    doc.rect(14, y, 182, 7, 'F');
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
     doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.text(`5. MULTAS E SINISTROS (${vehFines.length} multa(s), ${vehSinistros.length} sinistro(s))`, 18, y + 5);
+    doc.setFontSize(10.5);
+    doc.text(`5. MULTAS E SINISTROS (${vehFines.length} multa(s), ${vehSinistros.length} sinistro(s))`, PDF_MARGIN_L + 3, y + 4.9);
     y += 12;
     doc.setFontSize(9);
     doc.setTextColor(textColor[0], textColor[1], textColor[2]);
@@ -624,12 +747,24 @@ export async function generateVehiclePDF(
       const adminFee = getFineAdminFee(f);
       const totalF = getFineTotal(f);
       doc.setFont('helvetica', 'bold');
-      doc.text(`• ${f.dataHora} - ${f.descricao} | Total: R$ ${totalF.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} [${f.status}]`, 20, y);
-      y += 5;
+      y = drawWrappedText(
+        doc,
+        `• ${f.dataHora} - ${f.descricao} | Total: R$ ${totalF.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} [${f.status}]`,
+        18,
+        y,
+        PDF_CONTENT_W - 4,
+        4.6
+      );
       if (adminFee > 0 || (f.extraAdminFineAmount || 0) > 0) {
         doc.setFont('helvetica', 'normal');
-        doc.text(`  (Nominal: R$ ${(f.valor || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}${adminFee > 0 ? ` + Taxa Adm ${f.adminFeePct ?? 20}%: R$ ${adminFee.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : ''}${(f.extraAdminFineAmount || 0) > 0 ? ` + Multa Adm: R$ ${(f.extraAdminFineAmount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : ''})`, 22, y);
-        y += 5;
+        y = drawWrappedText(
+          doc,
+          `  (Nominal: R$ ${(f.valor || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}${adminFee > 0 ? ` + Taxa Adm ${f.adminFeePct ?? 20}%: R$ ${adminFee.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : ''}${(f.extraAdminFineAmount || 0) > 0 ? ` + Multa Adm: R$ ${(f.extraAdminFineAmount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : ''})`,
+          20,
+          y,
+          PDF_CONTENT_W - 7,
+          4.5
+        );
       }
       if (f.notificationUrl) {
         y = await renderAttachmentIntoPdf(doc, f.notificationUrl, `Notificação da Multa (${f.dataHora})`, y, { maxW: 140, maxH: 100 });
@@ -639,8 +774,14 @@ export async function generateVehiclePDF(
     for (const sin of vehSinistros) {
       if (y > 265) { doc.addPage(); y = 15; }
       doc.setFont('helvetica', 'bold');
-      doc.text(`• Sinistro ${sin.date ? new Date(sin.date + 'T12:00:00').toLocaleDateString('pt-BR') : ''} - ${sin.description} (Custo: R$ ${(sin.repairCost || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`, 20, y);
-      y += 5;
+      y = drawWrappedText(
+        doc,
+        `• Sinistro ${sin.date ? new Date(sin.date + 'T12:00:00').toLocaleDateString('pt-BR') : ''} - ${sin.description} (Custo: R$ ${(sin.repairCost || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`,
+        18,
+        y,
+        PDF_CONTENT_W - 4,
+        4.6
+      );
       if (sin.boUrl) {
         y = await renderAttachmentIntoPdf(doc, sin.boUrl, 'Anexo B.O. do Sinistro', y, { maxW: 150, maxH: 110 });
       }
@@ -654,11 +795,11 @@ export async function generateVehiclePDF(
   if (y > 240) { doc.addPage(); y = 15; }
 
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(`6. HISTÓRICO E LAUDOS DE VISTORIAS (${vehVistorias.length})`, 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text(`6. HISTÓRICO E LAUDOS DE VISTORIAS (${vehVistorias.length})`, PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
   doc.setFontSize(9);
@@ -666,7 +807,7 @@ export async function generateVehiclePDF(
 
   if (vehVistorias.length === 0) {
     doc.setFont('helvetica', 'italic');
-    doc.text('Nenhuma vistoria registrada para este veículo.', 18, y);
+    doc.text('Nenhuma vistoria registrada para este veículo.', 17, y);
     y += 8;
   } else {
     for (let index = 0; index < vehVistorias.length; index++) {
@@ -678,9 +819,9 @@ export async function generateVehiclePDF(
 
       // Header block per vistoria
       doc.setFillColor(248, 250, 252);
-      doc.rect(18, y, 174, 6, 'F');
+      doc.rect(PDF_MARGIN_L + 2, y, PDF_CONTENT_W - 4, 6, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.text(`Vistoria #${index + 1} - ${vType} (${vDate})`, 22, y + 4.5);
+      doc.text(`Vistoria #${index + 1} - ${vType} (${vDate})`, PDF_MARGIN_L + 5, y + 4.3);
       y += 8;
 
       // Checklist items
@@ -688,65 +829,68 @@ export async function generateVehiclePDF(
         doc.setFont('helvetica', 'normal');
         const items = Object.entries(v.checklist);
         const approvedCount = items.filter(([_, val]) => val).length;
-        doc.text(`Status do Checklist: ${approvedCount}/${items.length} itens aprovados`, 22, y);
+        doc.text(`Status do Checklist: ${approvedCount}/${items.length} itens aprovados`, 20, y);
         y += 5;
 
-        // Print items in 2 columns
-        items.forEach(([itemKey, isOk], idx) => {
+        // Print items in 2 columns safely constrained inside margins
+        for (let idx = 0; idx < items.length; idx += 2) {
           if (y > 270) { doc.addPage(); y = 15; }
-          const col = idx % 2;
-          const xPos = col === 0 ? 22 : 110;
-          const isSimNaoItem = itemKey.toLowerCase().includes('rastreador') || /\btag\b/i.test(itemKey);
-          const statusText = isSimNaoItem
-            ? (isOk ? '[SIM]' : '[NÃO]')
-            : (isOk ? '[OK]' : '[PENDENTE]');
-          doc.setFont('helvetica', isOk ? 'normal' : 'bold');
-          if (!isOk) doc.setTextColor(225, 29, 72);
-          doc.text(`${statusText} ${itemKey}`, xPos, y);
-          doc.setTextColor(textColor[0], textColor[1], textColor[2]);
-
-          if (col === 1 || idx === items.length - 1) {
-            y += 4.5;
-          }
-        });
+          const pair = [items[idx], items[idx + 1]];
+          let maxL = 1;
+          pair.forEach((entry, col) => {
+            if (!entry) return;
+            const [itemKey, isOk] = entry;
+            const xPos = col === 0 ? 20 : 108;
+            const isSimNaoItem = itemKey.toLowerCase().includes('rastreador') || /\btag\b/i.test(itemKey);
+            const statusText = isSimNaoItem ? (isOk ? '[SIM]' : '[NÃO]') : (isOk ? '[OK]' : '[PENDENTE]');
+            doc.setFont('helvetica', isOk ? 'normal' : 'bold');
+            if (!isOk) doc.setTextColor(225, 29, 72);
+            const lines = doc.splitTextToSize(`${statusText} ${itemKey}`, 84) as string[];
+            doc.text(lines, xPos, y);
+            doc.setTextColor(textColor[0], textColor[1], textColor[2]);
+            if (lines.length > maxL) maxL = lines.length;
+          });
+          y += maxL * 4.5;
+        }
         y += 2;
       }
 
       if (v.notes) {
         if (y > 270) { doc.addPage(); y = 15; }
         doc.setFont('helvetica', 'bold');
-        doc.text('Observações:', 22, y);
+        doc.text('Observações:', 20, y);
+        const obsW = doc.getTextWidth('Observações: ');
         doc.setFont('helvetica', 'italic');
-        doc.text(v.notes, 48, y);
-        y += 5;
+        y = drawWrappedText(doc, v.notes, 20 + obsW, y, PDF_RIGHT_X - (20 + obsW), 4.6);
+        y += 1;
       }
 
       // Vistoria Photos (converting to JPEG via canvas with aspect ratio)
       if (v.photos && v.photos.length > 0) {
         if (y > 220) { doc.addPage(); y = 15; }
         doc.setFont('helvetica', 'bold');
-        doc.text(`Fotos Anexadas à Vistoria (${v.photos.length}):`, 22, y);
+        doc.text(`Fotos Anexadas à Vistoria (${v.photos.length}):`, 20, y);
         y += 6;
 
-        let imgX = 22;
+        let imgX = 20;
         for (const photoUrl of v.photos) {
           if (!photoUrl) continue;
           const imgData = await urlToDataUrlWithDimensions(photoUrl);
           if (imgData) {
             try {
-              if (imgX + 45 > 190) {
-                imgX = 22;
+              if (imgX + 42 > PDF_RIGHT_X) {
+                imgX = 20;
                 y += 35;
                 if (y > 240) { doc.addPage(); y = 15; }
               }
               doc.addImage(imgData.dataUrl, imgData.format, imgX, y, 42, 30);
-              imgX += 46;
+              imgX += 45;
             } catch (err) {
               console.warn('Não foi possível renderizar imagem da vistoria no PDF:', err);
             }
           }
         }
-        if (imgX > 22) {
+        if (imgX > 20) {
           y += 34;
         }
       } else if (v.pdfDataUrl) {
@@ -762,11 +906,11 @@ export async function generateVehiclePDF(
 
   const docs = vehicle.documents || [];
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(`7. DOCUMENTOS E ANEXOS DO CONTRATO E VEÍCULO (${docs.length})`, 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text(`7. DOCUMENTOS E ANEXOS DO CONTRATO E VEÍCULO (${docs.length})`, PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
   doc.setFontSize(9);
@@ -774,19 +918,18 @@ export async function generateVehiclePDF(
 
   if (docs.length === 0) {
     doc.setFont('helvetica', 'italic');
-    doc.text('Nenhum documento anexado ao contrato/veículo.', 18, y);
+    doc.text('Nenhum documento anexado ao contrato/veículo.', 17, y);
     y += 8;
   } else {
     for (const d of docs) {
       if (y > 255) { doc.addPage(); y = 15; }
 
       doc.setFont('helvetica', 'bold');
-      doc.text(`• [${d.category || 'Geral'}] ${d.name}`, 18, y);
-      y += 4.5;
+      y = drawWrappedText(doc, `• [${d.category || 'Geral'}] ${d.name}`, 17, y, PDF_CONTENT_W - 4, 4.5);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(100, 116, 139);
-      doc.text(`Enviado em: ${d.uploadDate || 'S/D'}${d.fileSize ? ` • ${d.fileSize}` : ''}`, 22, y);
+      doc.text(`Enviado em: ${d.uploadDate || 'S/D'}${d.fileSize ? ` • ${d.fileSize}` : ''}`, 21, y);
       doc.setFontSize(9);
       doc.setTextColor(textColor[0], textColor[1], textColor[2]);
       y += 5;
@@ -812,13 +955,13 @@ export async function generateVehiclePDF(
 
   // Footer Signatures
   doc.setDrawColor(203, 213, 225);
-  doc.line(18, y + 20, 90, y + 20);
-  doc.line(118, y + 20, 190, y + 20);
+  doc.line(PDF_MARGIN_L + 2, y + 20, 88, y + 20);
+  doc.line(120, y + 20, PDF_RIGHT_X - 2, y + 20);
 
   doc.setFontSize(8);
   doc.setFont('helvetica', 'bold');
-  doc.text('Assinatura do Gestor da Frota', 18, y + 25);
-  doc.text('Assinatura do Locatário / Motorista', 118, y + 25);
+  doc.text('Assinatura do Gestor da Frota', PDF_MARGIN_L + 2, y + 25);
+  doc.text('Assinatura do Locatário / Motorista', 120, y + 25);
 
   // Generate data URL
   const pdfDataUrl = doc.output('datauristring');
@@ -856,20 +999,20 @@ async function appendVehicleDossierSections(
 
   // Section 1: Dados do Veículo
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('1. DADOS IDENTIFICADORES DO VEÍCULO', 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text('1. DADOS IDENTIFICADORES DO VEÍCULO', PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
-  doc.setFontSize(10);
+  doc.setFontSize(9.2);
   doc.setTextColor(textColor[0], textColor[1], textColor[2]);
 
   const payments = (vehicle.weeklyPayments || []).filter(isWeeklyPaymentPaid);
   const totalPaid = payments.reduce((acc, p) => acc + p.amount, 0);
 
-  const vehicleFields = [
+  const vehicleFields: Array<[string, string]> = [
     [`Marca / Modelo:`, `${vehicle.brand} ${vehicle.model}`],
     [`Placa:`, `${vehicle.plate}`],
     [`Ano / Cor:`, `${vehicle.year} / ${vehicle.color}`],
@@ -880,29 +1023,24 @@ async function appendVehicleDossierSections(
     [`Seguro / IPVA:`, `${formatMoneyBr(vehicle.seguro || 0)} / ${formatMoneyBr(vehicle.ipva || 0)}`]
   ];
 
-  vehicleFields.forEach((field, i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const xPos = col === 0 ? 18 : 110;
-    const yPos = y + (row * 6);
-    doc.setFont('helvetica', 'bold');
-    doc.text(field[0], xPos, yPos);
-    doc.setFont('helvetica', 'normal');
-    doc.text(field[1], xPos + doc.getTextWidth(field[0]) + 2, yPos);
+  y = drawTwoColFields(doc, vehicleFields, y, {
+    leftX: PDF_MARGIN_L + 2,
+    rightX: 108,
+    leftMaxX: 105,
+    rightMaxX: PDF_RIGHT_X - 1
   });
-
-  y += (Math.ceil(vehicleFields.length / 2) * 6) + 6;
+  y += 4;
 
   // Section 2: Dados do Locatário / Motorista + CNH & Comprovante de Endereço
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('2. DADOS E ANEXOS DO LOCATÁRIO / MOTORISTA', 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text('2. DADOS E ANEXOS DO LOCATÁRIO / MOTORISTA', PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
-  doc.setFontSize(9.5);
+  doc.setFontSize(9.2);
   doc.setTextColor(textColor[0], textColor[1], textColor[2]);
 
   const driverFields: [string, string][] = [
@@ -914,26 +1052,21 @@ async function appendVehicleDossierSections(
     [`Data Início Locação:`, formatDateBrSafe(vehicle.startDate)],
   ];
 
-  driverFields.forEach((field, i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const xPos = col === 0 ? 18 : 110;
-    const yPos = y + (row * 6);
-    doc.setFont('helvetica', 'bold');
-    doc.text(field[0], xPos, yPos);
-    doc.setFont('helvetica', 'normal');
-    doc.text(field[1], xPos + doc.getTextWidth(field[0]) + 2, yPos);
+  y = drawTwoColFields(doc, driverFields, y, {
+    leftX: PDF_MARGIN_L + 2,
+    rightX: 108,
+    leftMaxX: 105,
+    rightMaxX: PDF_RIGHT_X - 1
   });
-
-  y += (Math.ceil(driverFields.length / 2) * 6) + 2;
+  y += 1;
 
   if (vehicle.tenantAddress) {
     doc.setFont('helvetica', 'bold');
-    doc.text('Endereço:', 18, y);
+    doc.text('Endereço:', PDF_MARGIN_L + 2, y);
+    const addrLabelW = doc.getTextWidth('Endereço: ');
     doc.setFont('helvetica', 'normal');
-    const addrLines = doc.splitTextToSize(vehicle.tenantAddress, 155);
-    doc.text(addrLines, 38, y);
-    y += addrLines.length * 5 + 2;
+    y = drawWrappedText(doc, vehicle.tenantAddress, PDF_MARGIN_L + 2 + addrLabelW, y, PDF_CONTENT_W - 4 - addrLabelW, 4.6);
+    y += 1.5;
   }
 
   if (vehicle.driverCnhPhotoUrl) {
@@ -948,48 +1081,61 @@ async function appendVehicleDossierSections(
 
   // Section 3: Histórico Financeiro e Pagamentos
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('3. HISTÓRICO DE PAGAMENTOS SEMANAIS', 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text('3. HISTÓRICO DE PAGAMENTOS SEMANAIS', PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
-  doc.setFontSize(9.5);
+  doc.setFontSize(9.2);
   doc.setTextColor(textColor[0], textColor[1], textColor[2]);
   doc.setFont('helvetica', 'normal');
 
   const totalPaidPromises = (vehicle.promisePayments || []).filter(p => p.isPaid).reduce((acc, p) => acc + (p.amount || 0), 0);
   const totalPromises = (vehicle.promisePayments || []).reduce((acc, p) => acc + (p.amount || 0), 0);
 
-  doc.text(`Caução Inicial: ${formatMoneyBr(vehicle.caucaoValor || 0)} | Promessas de Caução: ${formatMoneyBr(totalPromises)} (Pagas: ${formatMoneyBr(totalPaidPromises)})`, 18, y);
-  y += 5.5;
-  doc.text(`Total de parcelas semanais pagas registradas: ${formatMoneyBr(totalPaid)} (${payments.length} parcela(s))`, 18, y);
-  y += 6;
+  y = drawWrappedText(
+    doc,
+    `Caução Inicial: ${formatMoneyBr(vehicle.caucaoValor || 0)} | Promessas de Caução: ${formatMoneyBr(totalPromises)} (Pagas: ${formatMoneyBr(totalPaidPromises)})`,
+    PDF_MARGIN_L + 2,
+    y,
+    PDF_CONTENT_W - 4,
+    5
+  );
+  y = drawWrappedText(
+    doc,
+    `Total de parcelas semanais pagas registradas: ${formatMoneyBr(totalPaid)} (${payments.length} parcela(s))`,
+    PDF_MARGIN_L + 2,
+    y,
+    PDF_CONTENT_W - 4,
+    5
+  );
+  y += 2;
 
   doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.rect(14, y, 182, 6, 'F');
-  doc.text('Data Pagamento', 18, y + 4.5);
-  doc.text('Valor Pago (R$)', 80, y + 4.5);
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 6, 'F');
+  doc.text('Data Pagamento', PDF_MARGIN_L + 3, y + 4.4);
+  doc.text('Valor Pago (R$)', 80, y + 4.4);
 
   y += 6;
   doc.setTextColor(textColor[0], textColor[1], textColor[2]);
   doc.setFont('helvetica', 'normal');
 
   if (payments.length === 0) {
-    doc.text('Nenhum pagamento confirmado registrado.', 18, y + 5);
+    doc.text('Nenhum pagamento confirmado registrado.', PDF_MARGIN_L + 3, y + 5);
     y += 8;
   } else {
     payments.forEach((p, idx) => {
       if (y > 268) { doc.addPage(); y = 15; }
       if (idx % 2 === 1) {
         doc.setFillColor(248, 250, 252);
-        doc.rect(14, y, 182, 5.5, 'F');
+        doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 5.5, 'F');
       }
       const dateStr = formatDateBrSafe(p.paidDate || p.date);
-      doc.text(dateStr, 18, y + 4);
+      doc.text(dateStr, PDF_MARGIN_L + 3, y + 4);
       doc.text(formatMoneyBr(p.amount), 80, y + 4);
       y += 5.5;
     });
@@ -1010,11 +1156,11 @@ async function appendVehicleDossierSections(
   const vehSinistros = (options?.sinistroLogs || []).filter((s) => s.vehicleId === vehicle.id);
 
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('4. MANUTENÇÕES E DESPESAS', 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text('4. MANUTENÇÕES E DESPESAS', PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
   doc.setFontSize(9);
@@ -1024,23 +1170,29 @@ async function appendVehicleDossierSections(
   const totalMaintCost = vehMaint.reduce((acc, m) => acc + m.cost, 0);
   const totalExpCost = vehExp.reduce((acc, e) => acc + e.cost, 0);
 
-  doc.text(`Total em Manutenções (${vehMaint.length} registro(s)): ${formatMoneyBr(totalMaintCost)}`, 18, y);
+  doc.text(`Total em Manutenções (${vehMaint.length} registro(s)): ${formatMoneyBr(totalMaintCost)}`, PDF_MARGIN_L + 2, y);
   y += 5;
-  doc.text(`Total em Despesas Eventuais (${vehExp.length} registro(s)): ${formatMoneyBr(totalExpCost)}`, 18, y);
+  doc.text(`Total em Despesas Eventuais (${vehExp.length} registro(s)): ${formatMoneyBr(totalExpCost)}`, PDF_MARGIN_L + 2, y);
   y += 8;
 
   if (vehMaint.length > 0) {
     doc.setFont('helvetica', 'bold');
-    doc.text('Registros de Manutenção:', 18, y);
+    doc.text('Registros de Manutenção:', PDF_MARGIN_L + 2, y);
     y += 5;
     doc.setFont('helvetica', 'normal');
     vehMaint.forEach((m) => {
-      if (y > 270) { doc.addPage(); y = 15; }
       let extraInfo = '';
       if (m.boNumber) extraInfo += ` [B.O.: ${m.boNumber}]`;
       if (m.partsReplaced) extraInfo += ` [Peças: ${m.partsReplaced}]`;
-      doc.text(`• ${m.date ? formatDateBrSafe(m.date) : 'S/D'} - [${m.type}] ${m.description}${extraInfo} (${formatMoneyBr(m.cost || 0)})`, 22, y);
-      y += 5.5;
+      y = drawWrappedText(
+        doc,
+        `• ${m.date ? formatDateBrSafe(m.date) : 'S/D'} - [${m.type}] ${m.description}${extraInfo} (${formatMoneyBr(m.cost || 0)})`,
+        PDF_MARGIN_L + 4,
+        y,
+        PDF_CONTENT_W - 6,
+        4.6
+      );
+      y += 0.8;
     });
     y += 3;
   }
@@ -1048,13 +1200,19 @@ async function appendVehicleDossierSections(
   if (vehExp.length > 0) {
     if (y > 265) { doc.addPage(); y = 15; }
     doc.setFont('helvetica', 'bold');
-    doc.text('Despesas Eventuais / Pedágios / Taxas:', 18, y);
+    doc.text('Despesas Eventuais / Pedágios / Taxas:', PDF_MARGIN_L + 2, y);
     y += 5;
     doc.setFont('helvetica', 'normal');
     vehExp.forEach((e) => {
-      if (y > 270) { doc.addPage(); y = 15; }
-      doc.text(`• ${e.date ? formatDateBrSafe(e.date) : 'S/D'} - [${e.category}] ${e.description || '-'} (${formatMoneyBr(e.cost || 0)})`, 22, y);
-      y += 5.5;
+      y = drawWrappedText(
+        doc,
+        `• ${e.date ? formatDateBrSafe(e.date) : 'S/D'} - [${e.category}] ${e.description || '-'} (${formatMoneyBr(e.cost || 0)})`,
+        PDF_MARGIN_L + 4,
+        y,
+        PDF_CONTENT_W - 6,
+        4.6
+      );
+      y += 0.8;
     });
     y += 3;
   }
@@ -1064,11 +1222,11 @@ async function appendVehicleDossierSections(
   if (vehFines.length > 0 || vehSinistros.length > 0) {
     if (y > 240) { doc.addPage(); y = 15; }
     doc.setFillColor(241, 245, 249);
-    doc.rect(14, y, 182, 7, 'F');
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
     doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.text(`5. MULTAS E SINISTROS (${vehFines.length} multa(s), ${vehSinistros.length} sinistro(s))`, 18, y + 5);
+    doc.setFontSize(10.5);
+    doc.text(`5. MULTAS E SINISTROS (${vehFines.length} multa(s), ${vehSinistros.length} sinistro(s))`, PDF_MARGIN_L + 3, y + 4.9);
     y += 12;
     doc.setFontSize(9);
     doc.setTextColor(textColor[0], textColor[1], textColor[2]);
@@ -1078,12 +1236,24 @@ async function appendVehicleDossierSections(
       const adminFee = getFineAdminFee(f);
       const totalF = getFineTotal(f);
       doc.setFont('helvetica', 'bold');
-      doc.text(`• ${f.dataHora} - ${f.descricao} | Total: ${formatMoneyBr(totalF)} [${f.status}]`, 20, y);
-      y += 5;
+      y = drawWrappedText(
+        doc,
+        `• ${f.dataHora} - ${f.descricao} | Total: ${formatMoneyBr(totalF)} [${f.status}]`,
+        PDF_MARGIN_L + 3,
+        y,
+        PDF_CONTENT_W - 4,
+        4.6
+      );
       if (adminFee > 0 || (f.extraAdminFineAmount || 0) > 0) {
         doc.setFont('helvetica', 'normal');
-        doc.text(`  (Nominal: ${formatMoneyBr(f.valor || 0)}${adminFee > 0 ? ` + Taxa Adm ${f.adminFeePct ?? 20}%: ${formatMoneyBr(adminFee)}` : ''}${(f.extraAdminFineAmount || 0) > 0 ? ` + Multa Adm: ${formatMoneyBr(f.extraAdminFineAmount || 0)}` : ''})`, 22, y);
-        y += 5;
+        y = drawWrappedText(
+          doc,
+          `  (Nominal: ${formatMoneyBr(f.valor || 0)}${adminFee > 0 ? ` + Taxa Adm ${f.adminFeePct ?? 20}%: ${formatMoneyBr(adminFee)}` : ''}${(f.extraAdminFineAmount || 0) > 0 ? ` + Multa Adm: ${formatMoneyBr(f.extraAdminFineAmount || 0)}` : ''})`,
+          PDF_MARGIN_L + 5,
+          y,
+          PDF_CONTENT_W - 7,
+          4.5
+        );
       }
       if (f.notificationUrl) {
         y = await renderAttachmentIntoPdf(doc, f.notificationUrl, `Notificação da Multa (${f.dataHora})`, y, { maxW: 140, maxH: 100 });
@@ -1093,8 +1263,14 @@ async function appendVehicleDossierSections(
     for (const sin of vehSinistros) {
       if (y > 265) { doc.addPage(); y = 15; }
       doc.setFont('helvetica', 'bold');
-      doc.text(`• Sinistro ${sin.date ? formatDateBrSafe(sin.date) : ''} - ${sin.description} (Custo: ${formatMoneyBr(sin.repairCost || 0)})`, 20, y);
-      y += 5;
+      y = drawWrappedText(
+        doc,
+        `• Sinistro ${sin.date ? formatDateBrSafe(sin.date) : ''} - ${sin.description} (Custo: ${formatMoneyBr(sin.repairCost || 0)})`,
+        PDF_MARGIN_L + 3,
+        y,
+        PDF_CONTENT_W - 4,
+        4.6
+      );
       if (sin.boUrl) {
         y = await renderAttachmentIntoPdf(doc, sin.boUrl, 'Anexo B.O. do Sinistro', y, { maxW: 150, maxH: 110 });
       }
@@ -1107,11 +1283,11 @@ async function appendVehicleDossierSections(
   // Section 6: Vistorias
   if (y > 240) { doc.addPage(); y = 15; }
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(`6. HISTÓRICO E LAUDOS DE VISTORIAS (${vehVistorias.length})`, 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text(`6. HISTÓRICO E LAUDOS DE VISTORIAS (${vehVistorias.length})`, PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
   doc.setFontSize(9);
@@ -1119,7 +1295,7 @@ async function appendVehicleDossierSections(
 
   if (vehVistorias.length === 0) {
     doc.setFont('helvetica', 'italic');
-    doc.text('Nenhuma vistoria registrada para este veículo.', 18, y);
+    doc.text('Nenhuma vistoria registrada para este veículo.', PDF_MARGIN_L + 2, y);
     y += 8;
   } else {
     for (let index = 0; index < vehVistorias.length; index++) {
@@ -1129,67 +1305,75 @@ async function appendVehicleDossierSections(
       const vType = v.type || 'Semanal';
 
       doc.setFillColor(248, 250, 252);
-      doc.rect(18, y, 174, 6, 'F');
+      doc.rect(PDF_MARGIN_L + 2, y, PDF_CONTENT_W - 4, 6, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.text(`Vistoria #${index + 1} - ${vType} (${vDate})`, 22, y + 4.5);
+      doc.text(`Vistoria #${index + 1} - ${vType} (${vDate})`, PDF_MARGIN_L + 5, y + 4.3);
       y += 8;
 
       if (v.checklist) {
         doc.setFont('helvetica', 'normal');
         const items = Object.entries(v.checklist);
         const approvedCount = items.filter(([_, val]) => val).length;
-        doc.text(`Status do Checklist: ${approvedCount}/${items.length} itens aprovados`, 22, y);
+        doc.text(`Status do Checklist: ${approvedCount}/${items.length} itens aprovados`, 20, y);
         y += 5;
 
-        items.forEach(([itemKey, isOk], idx) => {
+        for (let idx = 0; idx < items.length; idx += 2) {
           if (y > 270) { doc.addPage(); y = 15; }
-          const col = idx % 2;
-          const xPos = col === 0 ? 22 : 110;
-          const isSimNaoItem = itemKey.toLowerCase().includes('rastreador') || /\btag\b/i.test(itemKey);
-          const statusText = isSimNaoItem ? (isOk ? '[SIM]' : '[NÃO]') : (isOk ? '[OK]' : '[PENDENTE]');
-          doc.setFont('helvetica', isOk ? 'normal' : 'bold');
-          if (!isOk) doc.setTextColor(225, 29, 72);
-          doc.text(`${statusText} ${itemKey}`, xPos, y);
-          doc.setTextColor(textColor[0], textColor[1], textColor[2]);
-          if (col === 1 || idx === items.length - 1) y += 4.5;
-        });
+          const pair = [items[idx], items[idx + 1]];
+          let maxL = 1;
+          pair.forEach((entry, col) => {
+            if (!entry) return;
+            const [itemKey, isOk] = entry;
+            const xPos = col === 0 ? 20 : 108;
+            const isSimNaoItem = itemKey.toLowerCase().includes('rastreador') || /\btag\b/i.test(itemKey);
+            const statusText = isSimNaoItem ? (isOk ? '[SIM]' : '[NÃO]') : (isOk ? '[OK]' : '[PENDENTE]');
+            doc.setFont('helvetica', isOk ? 'normal' : 'bold');
+            if (!isOk) doc.setTextColor(225, 29, 72);
+            const lines = doc.splitTextToSize(`${statusText} ${itemKey}`, 84) as string[];
+            doc.text(lines, xPos, y);
+            doc.setTextColor(textColor[0], textColor[1], textColor[2]);
+            if (lines.length > maxL) maxL = lines.length;
+          });
+          y += maxL * 4.5;
+        }
         y += 2;
       }
 
       if (v.notes) {
         if (y > 270) { doc.addPage(); y = 15; }
         doc.setFont('helvetica', 'bold');
-        doc.text('Observações:', 22, y);
+        doc.text('Observações:', 20, y);
+        const obsW = doc.getTextWidth('Observações: ');
         doc.setFont('helvetica', 'italic');
-        doc.text(v.notes, 48, y);
-        y += 5;
+        y = drawWrappedText(doc, v.notes, 20 + obsW, y, PDF_RIGHT_X - (20 + obsW), 4.6);
+        y += 1;
       }
 
       if (v.photos && v.photos.length > 0) {
         if (y > 220) { doc.addPage(); y = 15; }
         doc.setFont('helvetica', 'bold');
-        doc.text(`Fotos Anexadas à Vistoria (${v.photos.length}):`, 22, y);
+        doc.text(`Fotos Anexadas à Vistoria (${v.photos.length}):`, 20, y);
         y += 6;
 
-        let imgX = 22;
+        let imgX = 20;
         for (const photoUrl of v.photos) {
           if (!photoUrl) continue;
           const imgData = await urlToDataUrlWithDimensions(photoUrl);
           if (imgData) {
             try {
-              if (imgX + 45 > 190) {
-                imgX = 22;
+              if (imgX + 42 > PDF_RIGHT_X) {
+                imgX = 20;
                 y += 35;
                 if (y > 240) { doc.addPage(); y = 15; }
               }
               doc.addImage(imgData.dataUrl, imgData.format, imgX, y, 42, 30);
-              imgX += 46;
+              imgX += 45;
             } catch (err) {
               console.warn('Não foi possível renderizar imagem da vistoria no PDF:', err);
             }
           }
         }
-        if (imgX > 22) y += 34;
+        if (imgX > 20) y += 34;
       } else if (v.pdfDataUrl) {
         y = await renderAttachmentIntoPdf(doc, v.pdfDataUrl, `Laudo PDF Vistoria #${index + 1}`, y, { fileType: 'pdf' });
       }
@@ -1201,11 +1385,11 @@ async function appendVehicleDossierSections(
   if (y > 240) { doc.addPage(); y = 15; }
   const docs = vehicle.documents || [];
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(`7. DOCUMENTOS E ANEXOS DO CONTRATO E VEÍCULO (${docs.length})`, 18, y + 5);
+  doc.setFontSize(10.5);
+  doc.text(`7. DOCUMENTOS E ANEXOS DO CONTRATO E VEÍCULO (${docs.length})`, PDF_MARGIN_L + 3, y + 4.9);
 
   y += 12;
   doc.setFontSize(9);
@@ -1213,18 +1397,17 @@ async function appendVehicleDossierSections(
 
   if (docs.length === 0) {
     doc.setFont('helvetica', 'italic');
-    doc.text('Nenhum documento anexado ao contrato/veículo.', 18, y);
+    doc.text('Nenhum documento anexado ao contrato/veículo.', PDF_MARGIN_L + 2, y);
     y += 8;
   } else {
     for (const d of docs) {
       if (y > 255) { doc.addPage(); y = 15; }
       doc.setFont('helvetica', 'bold');
-      doc.text(`• [${d.category || 'Geral'}] ${d.name}`, 18, y);
-      y += 4.5;
+      y = drawWrappedText(doc, `• [${d.category || 'Geral'}] ${d.name}`, PDF_MARGIN_L + 2, y, PDF_CONTENT_W - 4, 4.5);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(100, 116, 139);
-      doc.text(`Enviado em: ${d.uploadDate || 'S/D'}${d.fileSize ? ` • ${d.fileSize}` : ''}`, 22, y);
+      doc.text(`Enviado em: ${d.uploadDate || 'S/D'}${d.fileSize ? ` • ${d.fileSize}` : ''}`, PDF_MARGIN_L + 6, y);
       doc.setFontSize(9);
       doc.setTextColor(textColor[0], textColor[1], textColor[2]);
       y += 5;
@@ -1280,27 +1463,30 @@ export async function generateTermoEncerramentoPDF(
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text('TERMO DE ENCERRAMENTO DE CONTRATO DE LOCAÇÃO', 14, 12);
+  const titleStr = 'TERMO DE ENCERRAMENTO DE CONTRATO DE LOCAÇÃO';
+  fitSingleLineFontSize(doc, titleStr, PDF_CONTENT_W, 14, 10);
+  doc.text(titleStr, PDF_MARGIN_L, 12);
 
-  doc.setFontSize(9.5);
+  const subStr = '1ª ETAPA: DEVOLUÇÃO DO VEÍCULO & PRÉVIA DETALHADA A PAGAR / RECEBER (PRAZO 30 DIAS)';
+  fitSingleLineFontSize(doc, subStr, PDF_CONTENT_W, 9.5, 7.2);
   doc.setTextColor(253, 230, 138);
-  doc.text('1ª ETAPA: DEVOLUÇÃO DO VEÍCULO & PRÉVIA DETALHADA A PAGAR / RECEBER (PRAZO 30 DIAS)', 14, 19);
+  doc.text(subStr, PDF_MARGIN_L, 19);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  const metaStr = `Emitido em: ${formattedNow} | Contrato nº: ${vehicle.contractNumber || 'LOC-' + cleanPlate}`;
+  fitSingleLineFontSize(doc, metaStr, PDF_CONTENT_W, 8.5, 6.8);
   doc.setTextColor(226, 232, 240);
-  doc.text(`Emitido em: ${formattedNow} | Contrato nº: ${vehicle.contractNumber || 'LOC-' + cleanPlate}`, 14, 26);
+  doc.text(metaStr, PDF_MARGIN_L, 26);
 
   let y = 40;
 
   // Section 1: Partes & Veículo
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text('1. IDENTIFICAÇÃO DO VEÍCULO, LOCATÁRIO E DEVOLUÇÃO', 17, y + 4.8);
+  doc.text('1. IDENTIFICAÇÃO DO VEÍCULO, LOCATÁRIO E DEVOLUÇÃO', PDF_MARGIN_L + 3, y + 4.8);
   y += 11;
 
   doc.setFontSize(9);
@@ -1318,23 +1504,20 @@ export async function generateTermoEncerramentoPDF(
     ['Prazo de Quitação (30d):', formatDateBrSafe(dueIso)]
   ];
 
-  infoRows.forEach(([lbl, val], idx) => {
-    const col = idx % 2;
-    const xPos = col === 0 ? 16 : 108;
-    doc.setFont('helvetica', 'bold');
-    doc.text(lbl, xPos, y);
-    doc.setFont('helvetica', 'normal');
-    doc.text(String(val).slice(0, 38), xPos + doc.getTextWidth(lbl) + 2, y);
-    if (col === 1 || idx === infoRows.length - 1) y += 5.5;
+  y = drawTwoColFields(doc, infoRows, y, {
+    leftX: PDF_MARGIN_L + 1,
+    rightX: 108,
+    leftMaxX: 105,
+    rightMaxX: PDF_RIGHT_X - 1
   });
 
   if (vehicle.tenantAddress) {
     doc.setFont('helvetica', 'bold');
-    doc.text('Endereço do Locatário:', 16, y);
+    doc.text('Endereço do Locatário:', PDF_MARGIN_L + 1, y);
+    const addrLabelW = doc.getTextWidth('Endereço do Locatário: ');
     doc.setFont('helvetica', 'normal');
-    const addr = doc.splitTextToSize(vehicle.tenantAddress, 138);
-    doc.text(addr, 55, y);
-    y += addr.length * 4.5 + 2;
+    y = drawWrappedText(doc, vehicle.tenantAddress, PDF_MARGIN_L + 1 + addrLabelW, y, PDF_CONTENT_W - 2 - addrLabelW, 4.5);
+    y += 1.5;
   }
 
   y += 3;
@@ -1342,58 +1525,67 @@ export async function generateTermoEncerramentoPDF(
   // Section 2: Memória dos Aluguéis (se disponível)
   if (vehicle.startDate || settlement.expectedTotal !== undefined) {
     doc.setFillColor(239, 246, 255);
-    doc.rect(14, y, 182, 7, 'F');
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
     doc.setTextColor(30, 64, 175);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
-    doc.text('2. MEMÓRIA DE CÁLCULO DA LOCAÇÃO (DIÁRIAS E SEMANAIS)', 17, y + 4.8);
+    doc.text('2. MEMÓRIA DE CÁLCULO DA LOCAÇÃO (DIÁRIAS E SEMANAIS)', PDF_MARGIN_L + 3, y + 4.8);
     y += 11;
 
     doc.setFontSize(9);
     doc.setTextColor(textColor[0], textColor[1], textColor[2]);
     const daysTxt = `${settlement.daysUsed ?? 0} dia(s) rodado(s)${settlement.missingDays && settlement.missingDays > 0 ? ` + ${settlement.missingDays}d p/ mínimo 30d (multa ${settlement.earlyFineRatePct ?? 20}%)` : ''}`;
     doc.setFont('helvetica', 'bold');
-    doc.text('Período Apurado:', 16, y);
+    doc.text('Período Apurado:', PDF_MARGIN_L + 1, y);
+    const perW = doc.getTextWidth('Período Apurado: ');
     doc.setFont('helvetica', 'normal');
-    doc.text(daysTxt, 48, y);
-    y += 5;
+    y = drawWrappedText(doc, daysTxt, PDF_MARGIN_L + 1 + perW, y, PDF_CONTENT_W - 2 - perW, 4.6);
+    y += 0.5;
 
     doc.setFont('helvetica', 'bold');
-    doc.text('Valor Semanal / Diária:', 16, y);
+    doc.text('Valor Semanal / Diária:', PDF_MARGIN_L + 1, y);
+    const rateW = doc.getTextWidth('Valor Semanal / Diária: ');
     doc.setFont('helvetica', 'normal');
-    doc.text(`${formatMoneyBr(settlement.weeklyRate || 0)}/sem (${formatMoneyBr(settlement.dailyRate || 0)}/dia)`, 56, y);
-    y += 5;
+    y = drawWrappedText(
+      doc,
+      `${formatMoneyBr(settlement.weeklyRate || 0)}/sem (${formatMoneyBr(settlement.dailyRate || 0)}/dia)`,
+      PDF_MARGIN_L + 1 + rateW,
+      y,
+      PDF_CONTENT_W - 2 - rateW,
+      4.6
+    );
+    y += 0.5;
 
-    doc.setFont('helvetica', 'bold');
-    doc.text('Total Devido do Período:', 16, y);
-    doc.setFont('helvetica', 'normal');
-    doc.text(formatMoneyBr(settlement.expectedTotal || 0), 58, y);
-
-    doc.setFont('helvetica', 'bold');
-    doc.text('Total Já Pago:', 110, y);
-    doc.setFont('helvetica', 'normal');
-    doc.text(formatMoneyBr(settlement.totalPaid || 0), 135, y);
-    y += 8;
+    y = drawTwoColFields(
+      doc,
+      [
+        ['Total Devido do Período:', formatMoneyBr(settlement.expectedTotal || 0)],
+        ['Total Já Pago:', formatMoneyBr(settlement.totalPaid || 0)]
+      ],
+      y,
+      { leftX: PDF_MARGIN_L + 1, rightX: 108, leftMaxX: 105, rightMaxX: PDF_RIGHT_X - 1 }
+    );
+    y += 3;
   }
 
   // Section 3: Prévia Detalhada — A Pagar e a Receber
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.text('3. PRÉVIA DETALHADA DE VALORES A RECEBER E A PAGAR (ACERTO DA CAUÇÃO)', 17, y + 4.8);
+  doc.setFontSize(9.8);
+  doc.text('3. PRÉVIA DETALHADA DE VALORES A RECEBER E A PAGAR (ACERTO DA CAUÇÃO)', PDF_MARGIN_L + 3, y + 4.8);
   y += 10;
 
   // Table Header
   doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-  doc.rect(14, y, 182, 6.5, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 6.5, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('DESCRIÇÃO DO LANÇAMENTO', 17, y + 4.5);
-  doc.text('NATUREZA', 122, y + 4.5);
-  doc.text('VALOR (R$)', 192, y + 4.5, { align: 'right' });
+  doc.text('DESCRIÇÃO DO LANÇAMENTO', PDF_MARGIN_L + 3, y + 4.5);
+  doc.text('NATUREZA', 120, y + 4.5);
+  doc.text('VALOR (R$)', PDF_RIGHT_X - 2, y + 4.5, { align: 'right' });
   y += 6.5;
 
   const totalDescontos =
@@ -1411,71 +1603,68 @@ export async function generateTermoEncerramentoPDF(
     { desc: '(-) Lavagem e Higienização do Veículo', nature: 'Débito / A Receber', val: `- ${formatMoneyBr(settlement.descontoLavagem || 0)}`, isZero: (settlement.descontoLavagem || 0) <= 0 },
     { desc: '(-) Diferença de Nível de Combustível na Devolução', nature: 'Débito / A Receber', val: `- ${formatMoneyBr(settlement.descontoCombustivel)}`, isZero: settlement.descontoCombustivel <= 0 },
     { desc: '(-) Multas de Trânsito Apuradas até a Data (+ Taxa Adm.)', nature: 'Débito / A Receber', val: `- ${formatMoneyBr(settlement.descontoMultas)}`, isZero: settlement.descontoMultas <= 0 },
-    { desc: '(-) Pedágios / Tag / Estacionamentos', nature: 'Débito / A Receber', val: `- ${formatMoneyBr(settlement.descontoPedagios || 0)}`, isZero: (settlement.descontoPedagios || 0) <= 0 },
+    { desc: '(-) Pedágios / Tag / Outros Débitos', nature: 'Débito / A Receber', val: `- ${formatMoneyBr(settlement.descontoPedagios || 0)}`, isZero: (settlement.descontoPedagios || 0) <= 0 },
   ];
 
   tableRows.forEach((row, idx) => {
     if (y > 265) { doc.addPage(); y = 15; }
     if (idx % 2 === 1) {
       doc.setFillColor(248, 250, 252);
-      doc.rect(14, y, 182, 6, 'F');
+      doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 6, 'F');
     }
     doc.setDrawColor(226, 232, 240);
-    doc.line(14, y + 6, 196, y + 6);
+    doc.line(PDF_MARGIN_L, y + 6, PDF_RIGHT_X, y + 6);
 
     doc.setFontSize(8.5);
     doc.setFont('helvetica', row.isCredit ? 'bold' : 'normal');
     doc.setTextColor(row.isCredit ? 5 : row.isZero ? 148 : 51, row.isCredit ? 150 : row.isZero ? 163 : 65, row.isCredit ? 105 : row.isZero ? 184 : 85);
-    doc.text(row.desc, 17, y + 4.2);
-    doc.text(row.nature, 122, y + 4.2);
+    doc.text(row.desc, PDF_MARGIN_L + 3, y + 4.2);
+    doc.text(row.nature, 120, y + 4.2);
     doc.setFont('helvetica', 'bold');
-    doc.text(row.val, 192, y + 4.2, { align: 'right' });
+    doc.text(row.val, PDF_RIGHT_X - 2, y + 4.2, { align: 'right' });
     y += 6;
   });
 
   // Subtotal discounts row
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 6.5, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 6.5, 'F');
   doc.setTextColor(51, 65, 85);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('TOTAL DE DÉBITOS APURADOS NA DEVOLUÇÃO:', 17, y + 4.5);
-  doc.text(`- ${formatMoneyBr(totalDescontos)}`, 192, y + 4.5, { align: 'right' });
+  doc.text('TOTAL DE DÉBITOS APURADOS NA DEVOLUÇÃO:', PDF_MARGIN_L + 3, y + 4.5);
+  doc.text(`- ${formatMoneyBr(totalDescontos)}`, PDF_RIGHT_X - 2, y + 4.5, { align: 'right' });
   y += 9;
 
   // Highlighted Prev Saldo Box
   const isRefund = settlement.saldoFinal >= 0;
   doc.setFillColor(isRefund ? 236 : 255, isRefund ? 253 : 241, isRefund ? 245 : 242);
   doc.setDrawColor(isRefund ? 16 : 225, isRefund ? 185 : 29, isRefund ? 129 : 72);
-  doc.roundedRect(14, y, 182, 16, 2, 2, 'FD');
+  doc.roundedRect(PDF_MARGIN_L, y, PDF_CONTENT_W, 18, 2, 2, 'FD');
 
   doc.setTextColor(isRefund ? 6 : 159, isRefund ? 95 : 18, isRefund ? 70 : 57);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.text(
-    isRefund
-      ? 'PRÉVIA: SALDO PREVISTO A DEVOLVER AO LOCATÁRIO (APÓS PRAZO DE 30 DIAS):'
-      : 'PRÉVIA: SALDO DEVEDOR A PAGAR PELO LOCATÁRIO:',
-    18,
-    y + 6.5
-  );
+  const prevTitle = isRefund
+    ? 'PRÉVIA: SALDO PREVISTO A DEVOLVER AO LOCATÁRIO (APÓS PRAZO DE 30 DIAS):'
+    : 'PRÉVIA: SALDO DEVEDOR A PAGAR PELO LOCATÁRIO:';
+  fitSingleLineFontSize(doc, prevTitle, PDF_CONTENT_W - 6, 9.5, 7.5);
+  doc.text(prevTitle, PDF_MARGIN_L + 3, y + 6.2);
   doc.setFontSize(12);
-  doc.text(formatMoneyBr(Math.abs(settlement.saldoFinal)), 18, y + 13);
+  doc.text(formatMoneyBr(Math.abs(settlement.saldoFinal)), PDF_MARGIN_L + 3, y + 13.5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text('Sujeito a confirmação/abatimento de novas multas e avarias nos próximos 30 dias.', 192, y + 13, { align: 'right' });
-  y += 20;
+  const notePrev = 'Sujeito a confirmação/abatimento de novas multas e avarias nos próximos 30 dias.';
+  fitSingleLineFontSize(doc, notePrev, PDF_CONTENT_W - 56, 8, 6.5);
+  doc.text(notePrev, PDF_RIGHT_X - 3, y + 13.5, { align: 'right' });
+  y += 22;
 
   if (settlement.observacoesAcerto?.trim()) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(51, 65, 85);
-    doc.text('Observações Registradas na Devolução:', 14, y);
+    doc.text('Observações Registradas na Devolução:', PDF_MARGIN_L, y);
     y += 4.5;
     doc.setFont('helvetica', 'normal');
-    const obsLines = doc.splitTextToSize(settlement.observacoesAcerto.trim(), 182);
-    doc.text(obsLines, 14, y);
-    y += obsLines.length * 4.5 + 3;
+    y = drawWrappedText(doc, settlement.observacoesAcerto.trim(), PDF_MARGIN_L, y, PDF_CONTENT_W, 4.5);
+    y += 3;
   }
 
   // Pending fines listed on vehicle if any
@@ -1490,14 +1679,20 @@ export async function generateTermoEncerramentoPDF(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(amberAccent[0], amberAccent[1], amberAccent[2]);
-    doc.text(`Multas Constantes até a Data (${pendingFines.length}):`, 14, y);
+    doc.text(`Multas Constantes até a Data (${pendingFines.length}):`, PDF_MARGIN_L, y);
     y += 4.5;
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(51, 65, 85);
     pendingFines.forEach((f) => {
-      if (y > 268) { doc.addPage(); y = 15; }
-      doc.text(`• ${f.dataHora} - ${f.descricao} (${formatMoneyBr(getFineTotal(f))})`, 16, y);
-      y += 4.2;
+      y = drawWrappedText(
+        doc,
+        `• ${f.dataHora} - ${f.descricao} (${formatMoneyBr(getFineTotal(f))})`,
+        PDF_MARGIN_L + 2,
+        y,
+        PDF_CONTENT_W - 4,
+        4.3
+      );
+      y += 0.5;
     });
     y += 3;
   }
@@ -1507,17 +1702,20 @@ export async function generateTermoEncerramentoPDF(
   doc.setFillColor(255, 251, 235);
   doc.setDrawColor(245, 158, 11);
   const clauseText = `As partes declaram que o veículo acima identificado foi devidamente devolvido ao LOCADOR em ${formatDateBrSafe(returnIso)}, cessando a partir desta data a cobrança de novas diárias de locação e liberando o veículo para operação pela frota. Conforme previsto contratualmente, fica estabelecido o prazo de 30 (trinta) dias corridos a contar da devolução (com previsão de encerramento definitivo em ${formatDateBrSafe(dueIso)}) para apuração de eventuais autos de infração de trânsito (DETRAN/RENAINF), passagens em pedágios eletrônicos e conclusão de orçamentos de reparo referentes ao período em que o veículo esteve sob posse do LOCATÁRIO. Decorrido o prazo de 30 dias e deduzidos eventuais novos débitos comprovados, será emitido o Termo de Encerramento e Quitação de Débitos com a liquidação definitiva do saldo da caução.`;
-  const clauseLines = doc.splitTextToSize(clauseText, 174);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  const clauseLines = doc.splitTextToSize(clauseText, PDF_CONTENT_W - 8);
   const boxH = 12 + clauseLines.length * 4.2;
-  doc.roundedRect(14, y, 182, boxH, 2, 2, 'FD');
+  doc.roundedRect(PDF_MARGIN_L, y, PDF_CONTENT_W, boxH, 2, 2, 'FD');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  const sec4Title = '4. CLÁUSULA DE PRAZO DE 30 DIAS PARA QUITAÇÃO E DEVOLUÇÃO DA CAUÇÃO';
+  fitSingleLineFontSize(doc, sec4Title, PDF_CONTENT_W - 8, 9.5, 7.5);
   doc.setTextColor(146, 64, 14);
-  doc.text('4. CLÁUSULA DE PRAZO DE 30 DIAS PARA QUITAÇÃO E DEVOLUÇÃO DA CAUÇÃO', 18, y + 6);
+  doc.text(sec4Title, PDF_MARGIN_L + 4, y + 6);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   doc.setTextColor(51, 65, 85);
-  doc.text(clauseLines, 18, y + 11.5);
+  doc.text(clauseLines, PDF_MARGIN_L + 4, y + 11.5);
   y += boxH + 10;
 
   const nowPrint = new Date();
@@ -1586,27 +1784,30 @@ export async function generateTermoQuitacaoPDF(
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text('TERMO DE ENCERRAMENTO E QUITAÇÃO DE DÉBITOS', 14, 12);
+  const qTitle = 'TERMO DE ENCERRAMENTO E QUITAÇÃO DE DÉBITOS';
+  fitSingleLineFontSize(doc, qTitle, PDF_CONTENT_W, 14, 10);
+  doc.text(qTitle, PDF_MARGIN_L, 12);
 
-  doc.setFontSize(9.5);
+  const qSub = '2ª ETAPA: CONSOLIDAÇÃO DEFINITIVA PÓS-DEVOLUÇÃO (MULTAS, AVARIAS E CAUÇÃO)';
+  fitSingleLineFontSize(doc, qSub, PDF_CONTENT_W, 9.5, 7.2);
   doc.setTextColor(167, 243, 208);
-  doc.text('2ª ETAPA: CONSOLIDAÇÃO DEFINITIVA PÓS-DEVOLUÇÃO (MULTAS, AVARIAS E CAUÇÃO)', 14, 19);
+  doc.text(qSub, PDF_MARGIN_L, 19);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  const qMeta = `Emitido em: ${formattedNow} | Veículo: ${vehicle.brand} ${vehicle.model} (${vehicle.plate})`;
+  fitSingleLineFontSize(doc, qMeta, PDF_CONTENT_W, 8.5, 6.8);
   doc.setTextColor(226, 232, 240);
-  doc.text(`Emitido em: ${formattedNow} | Veículo: ${vehicle.brand} ${vehicle.model} (${vehicle.plate})`, 14, 26);
+  doc.text(qMeta, PDF_MARGIN_L, 26);
 
   let y = 40;
 
   // Section 1: Partes & Prazos
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y, 182, 7, 'F');
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text('1. DADOS DAS PARTES, CONTRATO E PRAZO DE APURAÇÃO', 17, y + 4.8);
+  doc.text('1. DADOS DAS PARTES, CONTRATO E PRAZO DE APURAÇÃO', PDF_MARGIN_L + 3, y + 4.8);
   y += 11;
 
   doc.setFontSize(9);
@@ -1624,14 +1825,11 @@ export async function generateTermoQuitacaoPDF(
     ['Data da Quitação Final:', formatDateBrSafe(quitationIso)]
   ];
 
-  headerRows.forEach(([lbl, val], idx) => {
-    const col = idx % 2;
-    const xPos = col === 0 ? 16 : 108;
-    doc.setFont('helvetica', 'bold');
-    doc.text(lbl, xPos, y);
-    doc.setFont('helvetica', 'normal');
-    doc.text(String(val).slice(0, 38), xPos + doc.getTextWidth(lbl) + 2, y);
-    if (col === 1 || idx === headerRows.length - 1) y += 5.5;
+  y = drawTwoColFields(doc, headerRows, y, {
+    leftX: PDF_MARGIN_L + 1,
+    rightX: 108,
+    leftMaxX: 105,
+    rightMaxX: PDF_RIGHT_X - 1
   });
 
   y += 4;
@@ -1645,11 +1843,11 @@ export async function generateTermoQuitacaoPDF(
   if (finalSet) {
     // Quadro 2: Valores Iniciais na Devolução
     doc.setFillColor(241, 245, 249);
-    doc.rect(14, y, 182, 7, 'F');
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
     doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
-    doc.text('2. APURAÇÃO NA DEVOLUÇÃO + NOVOS LANÇAMENTOS DOS 30 DIAS', 17, y + 4.8);
+    doc.text('2. APURAÇÃO NA DEVOLUÇÃO + NOVOS LANÇAMENTOS DOS 30 DIAS', PDF_MARGIN_L + 3, y + 4.8);
     y += 10;
 
     const initDiscounts = initSet
@@ -1675,14 +1873,14 @@ export async function generateTermoQuitacaoPDF(
       if (y > 265) { doc.addPage(); y = 15; }
       if (idx % 2 === 1) {
         doc.setFillColor(248, 250, 252);
-        doc.rect(14, y, 182, 5.8, 'F');
+        doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 5.8, 'F');
       }
       doc.setFontSize(8.5);
       doc.setFont('helvetica', isCredit ? 'bold' : 'normal');
       doc.setTextColor(isCredit ? 5 : 51, isCredit ? 150 : 65, isCredit ? 105 : 85);
-      doc.text(lbl, 17, y + 4.1);
+      doc.text(lbl, PDF_MARGIN_L + 3, y + 4.1);
       doc.setFont('helvetica', 'bold');
-      doc.text(val, 192, y + 4.1, { align: 'right' });
+      doc.text(val, PDF_RIGHT_X - 2, y + 4.1, { align: 'right' });
       y += 5.8;
     });
 
@@ -1690,31 +1888,45 @@ export async function generateTermoQuitacaoPDF(
 
     // Quadro específico de lançamentos recebidos durante os 30 dias
     doc.setFillColor(254, 243, 199);
-    doc.rect(14, y, 182, 6.5, 'F');
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 6.5, 'F');
     doc.setTextColor(146, 64, 14);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
-    doc.text(`LANÇAMENTOS APURADOS DURANTE O PRAZO DE 30 DIAS (${lateDebits.length} registro(s))`, 17, y + 4.5);
+    doc.text(`LANÇAMENTOS APURADOS DURANTE O PRAZO DE 30 DIAS (${lateDebits.length} registro(s))`, PDF_MARGIN_L + 3, y + 4.5);
     y += 8.5;
 
     if (lateDebits.length === 0) {
       doc.setFont('helvetica', 'italic');
       doc.setFontSize(8.5);
       doc.setTextColor(71, 85, 105);
-      doc.text('• Nenhum novo débito de multa, avaria ou pedágio foi registrado no período de 30 dias após a devolução.', 17, y);
-      y += 7;
+      y = drawWrappedText(
+        doc,
+        '• Nenhum novo débito de multa, avaria ou pedágio foi registrado no período de 30 dias após a devolução.',
+        PDF_MARGIN_L + 2,
+        y,
+        PDF_CONTENT_W - 4,
+        4.5
+      );
+      y += 2.5;
     } else {
       for (const item of lateDebits) {
         if (y > 260) { doc.addPage(); y = 15; }
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.5);
         doc.setTextColor(185, 28, 28);
-        doc.text(
-          `• ${formatDateBrSafe(item.date)} [${item.category}] ${item.description}`,
-          17,
-          y
-        );
-        doc.text(`- ${formatMoneyBr(item.amount)}`, 192, y, { align: 'right' });
+        const amountStr = `- ${formatMoneyBr(item.amount)}`;
+        const itemText = `• ${formatDateBrSafe(item.date)} [${item.category}] ${item.description}`;
+        const descMaxW = 140; // x=17 .. 157, reserving 157..193 for the right-aligned amount
+        const descLines = doc.splitTextToSize(itemText, descMaxW) as string[];
+        doc.text(amountStr, PDF_RIGHT_X - 2, y, { align: 'right' });
+        descLines.forEach((dLine, dIdx) => {
+          if (y > PDF_MAX_Y) {
+            doc.addPage();
+            y = 16;
+          }
+          doc.text(dLine, PDF_MARGIN_L + 2, y);
+          if (dIdx < descLines.length - 1) y += 4.3;
+        });
         y += 4.5;
         if (item.notes || item.adminFeeAmount) {
           doc.setFont('helvetica', 'normal');
@@ -1724,19 +1936,22 @@ export async function generateTermoQuitacaoPDF(
             item.adminFeeAmount ? `Inclui taxa adm (${item.adminFeePct ?? 20}%): ${formatMoneyBr(item.adminFeeAmount)}` : '',
             item.notes || ''
           ].filter(Boolean).join(' • ');
-          doc.text(`  ${extra}`, 19, y);
-          y += 4.2;
+          y = drawWrappedText(doc, extra, PDF_MARGIN_L + 5, y, PDF_CONTENT_W - 7, 4.1);
+          y += 0.6;
         }
       }
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       doc.setTextColor(51, 65, 85);
-      doc.text(
+      y = drawWrappedText(
+        doc,
         `Subtotal de Lançamentos dos 30 Dias: - ${formatMoneyBr(lateDebitsTotal)} (Débitos iniciais na devolução: - ${formatMoneyBr(initDiscounts)})`,
-        17,
-        y + 1
+        PDF_MARGIN_L + 2,
+        y + 1,
+        PDF_CONTENT_W - 4,
+        4.5
       );
-      y += 7;
+      y += 2;
     }
 
     // Final Balance Highlight Box
@@ -1744,32 +1959,28 @@ export async function generateTermoQuitacaoPDF(
     const isFinalRefund = finalSet.saldoFinal >= 0;
     doc.setFillColor(isFinalRefund ? 236 : 255, isFinalRefund ? 253 : 241, isFinalRefund ? 245 : 242);
     doc.setDrawColor(isFinalRefund ? 5 : 225, isFinalRefund ? 150 : 29, isFinalRefund ? 105 : 72);
-    doc.roundedRect(14, y, 182, 16, 2, 2, 'FD');
+    doc.roundedRect(PDF_MARGIN_L, y, PDF_CONTENT_W, 16, 2, 2, 'FD');
 
     doc.setTextColor(isFinalRefund ? emeraldDark[0] : 159, isFinalRefund ? emeraldDark[1] : 18, isFinalRefund ? emeraldDark[2] : 57);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.text(
-      isFinalRefund
-        ? 'VALOR DEFINITIVO A DEVOLVER AO LOCATÁRIO (QUITAÇÃO DE CAUÇÃO):'
-        : 'SALDO DEVEDOR DEFINITIVO A QUITAR PELO LOCATÁRIO:',
-      18,
-      y + 6.5
-    );
+    const balTitle = isFinalRefund
+      ? 'VALOR DEFINITIVO A DEVOLVER AO LOCATÁRIO (QUITAÇÃO DE CAUÇÃO):'
+      : 'SALDO DEVEDOR DEFINITIVO A QUITAR PELO LOCATÁRIO:';
+    fitSingleLineFontSize(doc, balTitle, PDF_CONTENT_W - 8, 9.5, 7.5);
+    doc.text(balTitle, PDF_MARGIN_L + 4, y + 6.5);
     doc.setFontSize(12.5);
-    doc.text(formatMoneyBr(Math.abs(finalSet.saldoFinal)), 18, y + 13.2);
+    doc.text(formatMoneyBr(Math.abs(finalSet.saldoFinal)), PDF_MARGIN_L + 4, y + 13.2);
     y += 20;
 
     if (finalSet.observacoesAcerto?.trim()) {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       doc.setTextColor(51, 65, 85);
-      doc.text('Observações Finais do Acerto:', 14, y);
+      doc.text('Observações Finais do Acerto:', PDF_MARGIN_L, y);
       y += 4.5;
       doc.setFont('helvetica', 'normal');
-      const obsLines = doc.splitTextToSize(finalSet.observacoesAcerto.trim(), 182);
-      doc.text(obsLines, 14, y);
-      y += obsLines.length * 4.5 + 4;
+      y = drawWrappedText(doc, finalSet.observacoesAcerto.trim(), PDF_MARGIN_L, y, PDF_CONTENT_W, 4.5);
+      y += 3;
     }
   }
 
@@ -1778,22 +1989,24 @@ export async function generateTermoQuitacaoPDF(
   const quitationText = finalSet
     ? finalSet.saldoFinal >= 0
       ? `Pelo presente TERMO DE ENCERRAMENTO E QUITAÇÃO DE DÉBITOS, declara-se encerrado em definitivo o contrato de locação do veículo ${vehicle.brand} ${vehicle.model} (placa ${vehicle.plate}), com finalização do contrato em ${formatDateBrSafe(contractFinalizationIso)}. Apurados todos os aluguéis, eventuais avarias, multas de trânsito e pedágios no prazo regulamentar, resta consolidado o saldo final de ${formatMoneyBr(finalSet.saldoFinal)} a ser restituído ao LOCATÁRIO, conferindo plena e irrevogável quitação dos valores acima discriminados com a efetivação do respectivo pagamento, dispensada a necessidade de assinatura do LOCATÁRIO neste termo.`
-      : `Pelo presente TERMO DE ENCERRAMENTO E QUITAÇÃO DE DÉBITOS, declara-se encerrado o contrato de locação do veículo ${vehicle.brand} ${vehicle.model} (placa ${vehicle.plate}), com finalização do contrato em ${formatDateBrSafe(contractFinalizationIso)}. Após compensação integral da caução inicialmente depositada frente aos débitos apurados na devolução e no prazo de 30 dias, permanece apurado o saldo devedor remanescente de ${formatMoneyBr(Math.abs(finalSet.saldoFinal))} em favor do LOCADOR, obrigando-se o LOCATÁRIO à sua liquidação integral, dispensada a necessidade de assinatura do LOCATÁRIO neste termo.`
+      : `Pelo presente TERMO DE ENCERRAMENTO E QUITAÇÃO DE DÉBITOS, declara-se encerrado em definitivo o contrato de locação do veículo ${vehicle.brand} ${vehicle.model} (placa ${vehicle.plate}), com finalização do contrato em ${formatDateBrSafe(contractFinalizationIso)}. Após compensação integral da caução inicialmente depositada frente aos débitos apurados na devolução e no prazo de 30 dias, permanece apurado o saldo devedor remanescente de ${formatMoneyBr(Math.abs(finalSet.saldoFinal))} em favor do LOCADOR, obrigando-se o LOCATÁRIO à sua liquidação integral, dispensada a necessidade de assinatura do LOCATÁRIO neste termo.`
     : `Pelo presente TERMO DE ENCERRAMENTO E QUITAÇÃO DE DÉBITOS, formaliza-se o encerramento definitivo do contrato de locação do veículo ${vehicle.brand} ${vehicle.model} (placa ${vehicle.plate}), com finalização do contrato em ${formatDateBrSafe(contractFinalizationIso)}, e o arquivamento integral do histórico e anexos da locação, dispensada a necessidade de assinatura do LOCATÁRIO neste termo.`;
 
-  const qLines = doc.splitTextToSize(quitationText, 174);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  const qLines = doc.splitTextToSize(quitationText, PDF_CONTENT_W - 8);
   const qBoxH = 12 + qLines.length * 4.2;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(148, 163, 184);
-  doc.roundedRect(14, y, 182, qBoxH, 2, 2, 'FD');
+  doc.roundedRect(PDF_MARGIN_L, y, PDF_CONTENT_W, qBoxH, 2, 2, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-  doc.text('3. DECLARAÇÃO DE ENCERRAMENTO E QUITAÇÃO DE DÉBITOS', 18, y + 6);
+  doc.text('3. DECLARAÇÃO DE ENCERRAMENTO E QUITAÇÃO DE DÉBITOS', PDF_MARGIN_L + 4, y + 6);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   doc.setTextColor(51, 65, 85);
-  doc.text(qLines, 18, y + 11.5);
+  doc.text(qLines, PDF_MARGIN_L + 4, y + 11.5);
   y += qBoxH + 10;
 
   if (y > 245) { doc.addPage(); y = 20; }
@@ -1819,11 +2032,12 @@ export async function generateTermoQuitacaoPDF(
     doc.addPage();
     y = 16;
     doc.setFillColor(241, 245, 249);
-    doc.rect(14, y, 182, 7, 'F');
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 7, 'F');
     doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10.5);
-    doc.text(`COMPROVANTES E NOTIFICAÇÕES APURADOS NOS 30 DIAS (${lateWithAttachments.length})`, 17, y + 4.8);
+    const attBannerTitle = `COMPROVANTES E NOTIFICAÇÕES APURADOS NOS 30 DIAS (${lateWithAttachments.length})`;
+    fitSingleLineFontSize(doc, attBannerTitle, PDF_CONTENT_W - 6, 10.5, 8);
+    doc.text(attBannerTitle, PDF_MARGIN_L + 3, y + 4.8);
     y += 12;
 
     for (const item of lateWithAttachments) {
@@ -1846,6 +2060,7 @@ export async function generateTermoQuitacaoPDF(
   const pdfDataUrl = doc.output('datauristring');
   return { doc, fileName, pdfDataUrl };
 }
+
 export async function generateVistoriaPDF(
   vehicle: Vehicle,
   vistoria: Vistoria
@@ -1862,19 +2077,14 @@ export async function generateVistoriaPDF(
 
   const primaryColor = [30, 41, 59];
   const textColor = [51, 65, 85];
-  let y = 15;
 
-  doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-  doc.rect(0, 0, 210, 28, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
   const cleanType = vistoria.type?.toLowerCase().includes('devolu')
     ? 'DEVOLUÇÃO'
     : vistoria.type?.toLowerCase().includes('entrega')
     ? 'ENTREGA'
     : 'PERIÓDICA';
-  doc.text(`LAUDO DE VISTORIA • ${cleanType}`, 14, 12);
-  doc.setFontSize(9);
+  const vistoriaTitle = `LAUDO DE VISTORIA • ${cleanType}`;
+
   const kmToDisplay = vistoria.km
     ? `${vistoria.km.toLocaleString('pt-BR')} KM`
     : (vehicle.currentKm ? `${vehicle.currentKm.toLocaleString('pt-BR')} KM` : null);
@@ -1882,77 +2092,100 @@ export async function generateVistoriaPDF(
   const headerInfo = kmToDisplay
     ? `Veículo: ${vehicle.brand} ${vehicle.model} (${vehicle.plate}) | Odômetro: ${kmToDisplay} | Data: ${formattedNow}`
     : `Veículo: ${vehicle.brand} ${vehicle.model} (${vehicle.plate}) | Data: ${formattedNow}`;
-  doc.text(headerInfo, 14, 20);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  const headerInfoLines = doc.splitTextToSize(headerInfo, PDF_CONTENT_W) as string[];
+  const headerH = Math.max(28, 22 + headerInfoLines.length * 4.5);
+
+  doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+  doc.rect(0, 0, 210, headerH, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  const titleMaxW = vistoria.status === 'approved' ? 124 : PDF_CONTENT_W;
+  fitSingleLineFontSize(doc, vistoriaTitle, titleMaxW, 14, 10);
+  doc.text(vistoriaTitle, PDF_MARGIN_L, 12.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(headerInfoLines, PDF_MARGIN_L, 20);
 
   if (vistoria.status === 'approved') {
     doc.setFillColor(16, 185, 129);
-    doc.roundedRect(145, 7, 51, 8, 2, 2, 'F');
+    doc.roundedRect(144, 7, 51, 8, 2, 2, 'F');
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
-    doc.text('VISTORIA APROVADA', 170.5, 12.2, { align: 'center' });
+    doc.text('VISTORIA APROVADA', 169.5, 12.2, { align: 'center' });
   }
 
-  y = 36;
+  let y = headerH + 8;
   doc.setTextColor(textColor[0], textColor[1], textColor[2]);
-  
+
   if (vistoria.checklist) {
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
-    doc.text('CHECKLIST DE INSPEÇÃO', 14, y);
+    doc.text('CHECKLIST DE INSPEÇÃO', PDF_MARGIN_L, y);
     y += 8;
-    
-    const items = Object.entries(vistoria.checklist);
-    items.forEach(([itemKey, isOk], idx) => {
-      if (y > 270) { doc.addPage(); y = 15; }
-      const col = idx % 2;
-      const xPos = col === 0 ? 14 : 110;
-      const isSimNaoItem = itemKey.toLowerCase().includes('rastreador') || /\btag\b/i.test(itemKey);
-      const statusText = isSimNaoItem
-        ? (isOk ? '[SIM]' : '[NÃO]')
-        : (isOk ? '[OK]' : '[PENDENTE]');
-      doc.setFont('helvetica', isOk ? 'normal' : 'bold');
-      if (!isOk) doc.setTextColor(225, 29, 72);
-      doc.text(`${statusText} ${itemKey}`, xPos, y);
-      doc.setTextColor(textColor[0], textColor[1], textColor[2]);
 
-      if (col === 1 || idx === items.length - 1) {
-        y += 6;
-      }
-    });
-    y += 4;
+    doc.setFontSize(9.5);
+    const items = Object.entries(vistoria.checklist);
+    for (let idx = 0; idx < items.length; idx += 2) {
+      if (y > PDF_MAX_Y - 6) { doc.addPage(); y = 16; }
+      const pair = [items[idx], items[idx + 1]];
+      let maxL = 1;
+      pair.forEach((entry, col) => {
+        if (!entry) return;
+        const [itemKey, isOk] = entry;
+        const xPos = col === 0 ? PDF_MARGIN_L : 108;
+        const isSimNaoItem = itemKey.toLowerCase().includes('rastreador') || /\btag\b/i.test(itemKey);
+        const statusText = isSimNaoItem
+          ? (isOk ? '[SIM]' : '[NÃO]')
+          : (isOk ? '[OK]' : '[PENDENTE]');
+        doc.setFont('helvetica', isOk ? 'normal' : 'bold');
+        if (!isOk) doc.setTextColor(225, 29, 72);
+        const lines = doc.splitTextToSize(`${statusText} ${itemKey}`, 84) as string[];
+        doc.text(lines, xPos, y);
+        doc.setTextColor(textColor[0], textColor[1], textColor[2]);
+        if (lines.length > maxL) maxL = lines.length;
+      });
+      y += maxL * 4.8 + 1;
+    }
+    y += 3;
   }
 
   if (vistoria.notes) {
-    if (y > 270) { doc.addPage(); y = 15; }
+    if (y > 265) { doc.addPage(); y = 16; }
     doc.setFont('helvetica', 'bold');
-    doc.text('OBSERVAÇÕES:', 14, y);
+    doc.setFontSize(10);
+    doc.text('OBSERVAÇÕES:', PDF_MARGIN_L, y);
+    y += 5.5;
     doc.setFont('helvetica', 'normal');
-    const splitNotes = doc.splitTextToSize(vistoria.notes, 180);
-    y += 6;
-    doc.text(splitNotes, 14, y);
-    y += splitNotes.length * 5 + 4;
+    doc.setFontSize(9.5);
+    y = drawWrappedText(doc, vistoria.notes, PDF_MARGIN_L, y, PDF_CONTENT_W, 5);
+    y += 3;
   }
 
   if (vistoria.photos && vistoria.photos.length > 0) {
-    if (y > 220) { doc.addPage(); y = 15; }
+    if (y > 210) { doc.addPage(); y = 16; }
     doc.setFont('helvetica', 'bold');
-    doc.text(`FOTOS ANEXADAS (${vistoria.photos.length}):`, 14, y);
-    y += 8;
+    doc.setFontSize(10);
+    doc.text(`FOTOS ANEXADAS (${vistoria.photos.length}):`, PDF_MARGIN_L, y);
+    y += 7;
 
-    let imgX = 14;
+    let imgX = PDF_MARGIN_L;
     for (const photoUrl of vistoria.photos) {
       if (!photoUrl) continue;
       const imgData = await urlToDataUrl(photoUrl);
       if (imgData) {
         try {
-          if (imgX + 85 > 200) {
-            imgX = 14;
+          if (imgX + 85 > PDF_RIGHT_X) {
+            imgX = PDF_MARGIN_L;
             y += 65;
-            if (y > 230) { doc.addPage(); y = 15; }
+            if (y > 215) { doc.addPage(); y = 16; }
           }
           doc.addImage(imgData.dataUrl, imgData.format, imgX, y, 85, 60);
-          imgX += 90;
+          imgX += 95; // 15..100, then 110..195
         } catch (err) {
           console.warn('Não foi possível renderizar imagem da vistoria no PDF:', err);
         }
@@ -2066,52 +2299,51 @@ export async function generateRentalContractPDF(
 
   const primaryColor = [15, 23, 42]; // Slate-900
   const textColor = [30, 41, 59];    // Slate-800
-  let y = 14;
+  let y = 15;
 
   const checkPageBreak = (neededHeight: number) => {
-    if (y + neededHeight > 275) {
+    if (y + neededHeight > PDF_MAX_Y) {
       doc.addPage();
       y = 16;
     }
   };
 
-  // Main Document Header
-  doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-  doc.rect(14, y, 182, 11, 'F');
-  doc.setTextColor(255, 255, 255);
+  // Main Document Header (wrapped safely inside 180mm printable area)
+  const contractHeaderTitle = contract.hideLandlordPersonalData
+    ? 'CONTRATO DE LOCAÇÃO DE VEÍCULO AUTOMOTOR (MINUTA PARA LEITURA PRÉVIA)'
+    : 'CONTRATO DE LOCAÇÃO DE VEÍCULO AUTOMOTOR PARA TRANSPORTE PRIVADO DE PASSAGEIROS POR APLICATIVO';
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.text(
-    contract.hideLandlordPersonalData
-      ? 'CONTRATO DE LOCAÇÃO DE VEÍCULO AUTOMOTOR (MINUTA PARA LEITURA PRÉVIA)'
-      : 'CONTRATO DE LOCAÇÃO DE VEÍCULO AUTOMOTOR PARA TRANSPORTE PRIVADO DE PASSAGEIROS POR APLICATIVO',
-    105,
-    y + 7,
-    { align: 'center' }
-  );
+  doc.setFontSize(9.5);
+  const titleLines = doc.splitTextToSize(contractHeaderTitle, PDF_CONTENT_W - 10) as string[];
+  const bannerH = Math.max(11, 5 + titleLines.length * 4.5);
 
-  y += 15;
+  doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+  doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, bannerH, 'F');
+  doc.setTextColor(255, 255, 255);
+  titleLines.forEach((tLine, idx) => {
+    doc.text(tLine, 105, y + 5.5 + idx * 4.5, { align: 'center' });
+  });
+
+  y += bannerH + 4;
 
   doc.setTextColor(100, 116, 139);
   doc.setFontSize(8);
   doc.setFont('helvetica', 'normal');
-  doc.text(
-    `Contrato nº ${contract.hideLandlordPersonalData ? 'MINUTA / EM BRANCO' : contract.contractNumber} | Emissão: ${dateFormatted}`,
-    14,
-    y
-  );
+  const metaLine = `Contrato nº ${contract.hideLandlordPersonalData ? 'MINUTA / EM BRANCO' : contract.contractNumber} | Emissão: ${dateFormatted}`;
+  fitSingleLineFontSize(doc, metaLine, PDF_CONTENT_W, 8, 6.8);
+  doc.text(metaLine, PDF_MARGIN_L, y);
   y += 5.5;
 
   const addSectionTitle = (title: string) => {
     checkPageBreak(12);
     doc.setFillColor(241, 245, 249);
-    doc.rect(14, y, 182, 5.5, 'F');
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 5.5, 'F');
     doc.setDrawColor(203, 213, 225);
-    doc.rect(14, y, 182, 5.5, 'S');
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 5.5, 'S');
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.text(title, 17, y + 4.0);
+    fitSingleLineFontSize(doc, title, PDF_CONTENT_W - 6, 8.5, 7);
+    doc.text(title, PDF_MARGIN_L + 3, y + 4.0);
     y += 8.0;
     doc.setTextColor(textColor[0], textColor[1], textColor[2]);
     doc.setFontSize(8.0);
@@ -2119,26 +2351,88 @@ export async function generateRentalContractPDF(
   };
 
   const addClause = (label: string, text: string) => {
-    const fullText = label ? `${label}: ${text}` : text;
-    const lines = doc.splitTextToSize(fullText, 182);
-    checkPageBreak(lines.length * 3.8 + 2.5);
+    const cleanLabel = (label || '').trim();
+    const cleanText = (text || '').trim();
+    doc.setFontSize(8.0);
 
-    lines.forEach((line: string, index: number) => {
-      if (index === 0 && line.includes(':')) {
-        const colonIdx = line.indexOf(':');
-        const prefix = line.substring(0, colonIdx + 1);
-        const rest = line.substring(colonIdx + 1);
+    if (cleanLabel) {
+      const prefix = `${cleanLabel}:`;
+      doc.setFont('helvetica', 'bold');
+      const prefixW = doc.getTextWidth(prefix + ' ');
+
+      if (prefixW <= PDF_CONTENT_W * 0.65) {
+        const firstLineW = Math.max(40, PDF_CONTENT_W - prefixW);
+        doc.setFont('helvetica', 'normal');
+        const words = cleanText ? cleanText.split(/\s+/) : [];
+        let line0 = '';
+        let wordIdx = 0;
+        while (wordIdx < words.length) {
+          const candidate = line0 ? `${line0} ${words[wordIdx]}` : words[wordIdx];
+          if (doc.getTextWidth(candidate) <= firstLineW) {
+            line0 = candidate;
+            wordIdx++;
+          } else {
+            if (!line0) {
+              line0 = words[wordIdx];
+              wordIdx++;
+            }
+            break;
+          }
+        }
+        const remaining = words.slice(wordIdx).join(' ');
+        const tailLines = remaining ? (doc.splitTextToSize(remaining, PDF_CONTENT_W) as string[]) : [];
+        const totalLines = 1 + tailLines.length;
+        checkPageBreak(Math.min(totalLines * 3.8 + 2.5, 24));
+
+        if (y > PDF_MAX_Y) { doc.addPage(); y = 16; }
         doc.setFont('helvetica', 'bold');
-        doc.text(prefix, 14, y);
-        const prefixWidth = doc.getTextWidth(prefix + ' ');
+        doc.text(prefix, PDF_MARGIN_L, y);
+        if (line0) {
+          doc.setFont('helvetica', 'normal');
+          doc.text(line0, PDF_MARGIN_L + prefixW, y);
+        }
+        y += 3.8;
+
         doc.setFont('helvetica', 'normal');
-        doc.text(rest.trimStart(), 14 + prefixWidth, y);
-      } else {
-        doc.setFont('helvetica', 'normal');
-        doc.text(line, 14, y);
+        for (const tLine of tailLines) {
+          if (y > PDF_MAX_Y) { doc.addPage(); y = 16; }
+          doc.text(tLine, PDF_MARGIN_L, y);
+          y += 3.8;
+        }
+        y += 1.4;
+        return;
       }
+
+      // Very long label: print label wrapped in bold, then body text below
+      doc.setFont('helvetica', 'bold');
+      const lblLines = doc.splitTextToSize(prefix, PDF_CONTENT_W) as string[];
+      doc.setFont('helvetica', 'normal');
+      const bodyLines = doc.splitTextToSize(cleanText, PDF_CONTENT_W) as string[];
+      checkPageBreak(Math.min((lblLines.length + bodyLines.length) * 3.8 + 2.5, 24));
+      doc.setFont('helvetica', 'bold');
+      for (const lLine of lblLines) {
+        if (y > PDF_MAX_Y) { doc.addPage(); y = 16; }
+        doc.text(lLine, PDF_MARGIN_L, y);
+        y += 3.8;
+      }
+      doc.setFont('helvetica', 'normal');
+      for (const bLine of bodyLines) {
+        if (y > PDF_MAX_Y) { doc.addPage(); y = 16; }
+        doc.text(bLine, PDF_MARGIN_L, y);
+        y += 3.8;
+      }
+      y += 1.4;
+      return;
+    }
+
+    doc.setFont('helvetica', 'normal');
+    const lines = doc.splitTextToSize(cleanText, PDF_CONTENT_W) as string[];
+    checkPageBreak(Math.min(lines.length * 3.8 + 2.5, 24));
+    for (const line of lines) {
+      if (y > PDF_MAX_Y) { doc.addPage(); y = 16; }
+      doc.text(line, PDF_MARGIN_L, y);
       y += 3.8;
-    });
+    }
     y += 1.4;
   };
 
@@ -2252,14 +2546,12 @@ export async function generateRentalContractPDF(
   if (hasCustomFullText && customFullText) {
     let textToRender = customFullText;
     if (contract.hideLandlordPersonalData && customIncludesParties) {
-      // Remove the personal 1. DAS PARTES block if this is an anonymized preview
       textToRender = textToRender.replace(/1\.\s*DAS\s+PARTES[\s\S]*?(?=\n\s*(?:2\.|As partes acima))/i, '');
     }
     let replacedFullText = replaceClauseVariables(textToRender, variables);
     hasForoSection = /DO\s+FORO/i.test(replacedFullText);
     hasClosingBoilerplate = /E\s+por\s+estarem\s+assim\s+justas/i.test(replacedFullText);
 
-    // Strip trailing plain-text signature block if present so vector signature lines draw cleanly below
     replacedFullText = replacedFullText.replace(/\n*\s*São Paulo\/SP,[\s\S]*?_{5,}[\s\S]*$/i, '').replace(/\n*\s*_{5,}[\s\S]*$/, '');
 
     const lines = replacedFullText.split(/\r?\n/);
@@ -2365,12 +2657,12 @@ export async function generateRentalContractPDF(
   }
 
   // Local, data e assinaturas
-  checkPageBreak(40);
+  checkPageBreak(42);
   y += 6;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  doc.text(`São Paulo/SP, ${startFormatted}.`, 16, y);
+  doc.text(`São Paulo/SP, ${startFormatted}.`, PDF_MARGIN_L, y);
 
   y += 20;
 
@@ -2379,39 +2671,39 @@ export async function generateRentalContractPDF(
   // Signature lines
   doc.setLineWidth(0.4);
   doc.setDrawColor(100, 116, 139);
-  doc.line(18, y, 92, y);
-  doc.line(118, y, 192, y);
+  doc.line(PDF_MARGIN_L, y, 90, y);
+  doc.line(120, y, PDF_RIGHT_X, y);
 
   y += 5;
 
   doc.setFontSize(8);
   doc.setFont('helvetica', 'bold');
-  doc.text(
+  const landlordLblLines = doc.splitTextToSize(
     contract.hideLandlordPersonalData ? 'LOCADOR' : (contract.landlordName || 'Cláudio Oliveira da Silva'),
-    18,
-    y
-  );
+    75
+  ) as string[];
+  doc.text(landlordLblLines, PDF_MARGIN_L, y);
   doc.setFont('helvetica', 'normal');
   doc.text(
     contract.hideLandlordPersonalData ? '(Assinatura na via definitiva)' : '(Locador)',
-    18,
-    y + 3.8
+    PDF_MARGIN_L,
+    y + landlordLblLines.length * 3.8
   );
 
   doc.setFont('helvetica', 'bold');
-  doc.text(
+  const tenantLblLines = doc.splitTextToSize(
     contract.hideLandlordPersonalData ? 'LOCATÁRIO' : (contract.tenantName || '[Nome Completo]'),
-    118,
-    y
-  );
+    75
+  ) as string[];
+  doc.text(tenantLblLines, 120, y);
   doc.setFont('helvetica', 'normal');
   doc.text(
     contract.hideLandlordPersonalData ? '(Assinatura na via definitiva)' : '(Locatário)',
-    118,
-    y + 3.8
+    120,
+    y + tenantLblLines.length * 3.8
   );
 
-  // Add page numbers at the footer of each page
+  // Add page numbers at the footer of each page within printable bounds
   const pageCount = doc.getNumberOfPages();
   for (let i = 1; i <= pageCount; i++) {
     doc.setPage(i);
@@ -2424,8 +2716,8 @@ export async function generateRentalContractPDF(
     doc.text(
       `Contrato de Locação - Veículo ${footerVehicleInfo} | Página ${i} de ${pageCount}`,
       105,
-      290,
-      { align: 'center' }
+      287,
+      { align: 'center', maxWidth: PDF_CONTENT_W }
     );
   }
 
@@ -2462,53 +2754,76 @@ export async function generatePaymentReceiptPDF(
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(17);
-  doc.text(payment.isPartial ? 'RECIBO DE PAGAMENTO PARCIAL' : 'RECIBO DE PAGAMENTO DE LOCAÇÃO SEMANAL', 14, 15);
+  const receiptTitle = payment.isPartial ? 'RECIBO DE PAGAMENTO PARCIAL' : 'RECIBO DE PAGAMENTO DE LOCAÇÃO SEMANAL';
+  fitSingleLineFontSize(doc, receiptTitle, PDF_CONTENT_W, 17, 11);
+  doc.text(receiptTitle, PDF_MARGIN_L, 15);
 
-  doc.setFontSize(10);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Comprovante Oficial de Pagamento | Emitido em ${new Date().toLocaleDateString('pt-BR')}`, 14, 24);
+  const receiptSub = `Comprovante Oficial de Pagamento | Emitido em ${new Date().toLocaleDateString('pt-BR')}`;
+  fitSingleLineFontSize(doc, receiptSub, PDF_CONTENT_W, 10, 7.5);
+  doc.text(receiptSub, PDF_MARGIN_L, 24);
 
-  // Box Principal
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(14, 42, 182, tollVal > 0 ? 94 : 85, 3, 3, 'FD');
-
-  doc.setTextColor(15, 23, 42);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text(`VALOR RECEBIDO: R$ ${formattedAmount}${payment.isPartial ? ' (PARCIAL)' : ''}`, 20, 55);
-
+  // Measure body and details first so box height never clips content
   doc.setFontSize(10.5);
   doc.setFont('helvetica', 'normal');
   const bodyText =
     tollVal > 0
       ? `Recebemos de ${vehicle.driver || 'Locatário Responsável'} a importância de R$ ${formattedAmount} (Locação Semanal: R$ ${formattedBase} + Pedágio/Tag: R$ ${formattedToll}), referente ao veículo ${vehicle.brand} ${vehicle.model}, placa ${vehicle.plate}, na data de referência ${formattedDate}.`
       : `Recebemos de ${vehicle.driver || 'Locatário Responsável'} a importância de R$ ${formattedAmount}${payment.isPartial ? ' (pagamento parcial)' : ''}, referente ao pagamento semanal da locação do veículo ${vehicle.brand} ${vehicle.model}, placa ${vehicle.plate}, na data de referência ${formattedDate}.`;
-  const splitBody = doc.splitTextToSize(bodyText, 170);
-  doc.text(splitBody, 20, 67);
+  const splitBody = doc.splitTextToSize(bodyText, PDF_CONTENT_W - 12) as string[];
+
+  const detailItems: string[] = [
+    `• Veículo: ${vehicle.brand} ${vehicle.model} (${vehicle.color || 'Cor padrão'})`,
+    `• Placa: ${vehicle.plate}`,
+    `• Locatário / Motorista: ${vehicle.driver || 'Não informado'}`,
+    `• Data do Pagamento: ${formattedDate}   |   Status: ${payment.isPartial ? 'PAGO PARCIAL' : 'QUITADO / APROVADO'}`
+  ];
+  if (tollVal > 0) {
+    detailItems.push(`• Composição: Semanal R$ ${formattedBase} + Pedágio / Tag R$ ${formattedToll}`);
+  }
+  const wrappedDetailLines: string[] = detailItems.flatMap(
+    (d) => doc.splitTextToSize(d, PDF_CONTENT_W - 16) as string[]
+  );
+
+  const bodyStartY = 66;
+  const detailsHeaderY = bodyStartY + splitBody.length * 5.2 + 5;
+  const detailsStartY = detailsHeaderY + 7;
+  const boxBottomY = detailsStartY + wrappedDetailLines.length * 5.8 + 4;
+  const boxH = Math.max(85, boxBottomY - 42);
+
+  // Box Principal
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(PDF_MARGIN_L, 42, PDF_CONTENT_W, boxH, 3, 3, 'FD');
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  const valLine = `VALOR RECEBIDO: R$ ${formattedAmount}${payment.isPartial ? ' (PARCIAL)' : ''}`;
+  fitSingleLineFontSize(doc, valLine, PDF_CONTENT_W - 12, 14, 10);
+  doc.text(valLine, PDF_MARGIN_L + 6, 55);
+
+  doc.setFontSize(10.5);
+  doc.setFont('helvetica', 'normal');
+  doc.text(splitBody, PDF_MARGIN_L + 6, bodyStartY);
 
   // Dados resumidos
   doc.setFont('helvetica', 'bold');
-  doc.text('Dados da Locação:', 20, 88);
+  doc.text('Dados da Locação:', PDF_MARGIN_L + 6, detailsHeaderY);
   doc.setFont('helvetica', 'normal');
-  doc.text(`• Veículo: ${vehicle.brand} ${vehicle.model} (${vehicle.color || 'Cor padrão'})`, 22, 95);
-  doc.text(`• Placa: ${vehicle.plate}`, 22, 102);
-  doc.text(`• Locatário / Motorista: ${vehicle.driver || 'Não informado'}`, 22, 109);
-  doc.text(`• Data do Pagamento: ${formattedDate}   |   Status: ${payment.isPartial ? 'PAGO PARCIAL' : 'QUITADO / APROVADO'}`, 22, 116);
-  if (tollVal > 0) {
-    doc.text(`• Composição: Semanal R$ ${formattedBase} + Pedágio / Tag R$ ${formattedToll}`, 22, 123);
-  }
+  wrappedDetailLines.forEach((dLine, dIdx) => {
+    doc.text(dLine, PDF_MARGIN_L + 8, detailsStartY + dIdx * 5.8);
+  });
 
   // Assinatura
+  const sigY = Math.max(155, 42 + boxH + 22);
   doc.setDrawColor(100, 116, 139);
-  doc.line(65, 155, 145, 155);
+  doc.line(65, sigY, 145, sigY);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text('GESTÃO DE FROTA - LOCADOR RESPONSÁVEL', 105, 161, { align: 'center' });
+  doc.text('GESTÃO DE FROTA - LOCADOR RESPONSÁVEL', 105, sigY + 6, { align: 'center', maxWidth: PDF_CONTENT_W });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.text('Quitação confirmada eletronicamente no sistema de Gestão de Frota', 105, 166, { align: 'center' });
+  doc.text('Quitação confirmada eletronicamente no sistema de Gestão de Frota', 105, sigY + 11, { align: 'center', maxWidth: PDF_CONTENT_W });
 
   const pdfDataUrl = doc.output('datauristring');
   const whatsappBreakdown =
@@ -2560,11 +2875,13 @@ export async function generateExecutiveMonthlyPDF(
   doc.rect(0, 0, 210, 30, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(15);
-  doc.text('RELATÓRIO EXECUTIVO MENSAL - CONTABILIDADE & INVESTIDOR', 14, 13);
-  doc.setFontSize(9.5);
+  const execTitle = 'RELATÓRIO EXECUTIVO MENSAL - CONTABILIDADE & INVESTIDOR';
+  fitSingleLineFontSize(doc, execTitle, PDF_CONTENT_W, 15, 10);
+  doc.text(execTitle, PDF_MARGIN_L, 13);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Competência: ${monthLabel} | Total de Veículos: ${vehicles.length} | Emitido em ${new Date().toLocaleDateString('pt-BR')}`, 14, 22);
+  const execSub = `Competência: ${monthLabel} | Total de Veículos: ${vehicles.length} | Emitido em ${new Date().toLocaleDateString('pt-BR')}`;
+  fitSingleLineFontSize(doc, execSub, PDF_CONTENT_W, 9.5, 7);
+  doc.text(execSub, PDF_MARGIN_L, 22);
 
   let y = 38;
 
@@ -2604,56 +2921,70 @@ export async function generateExecutiveMonthlyPDF(
 
   // KPIs Summary Box
   doc.setFillColor(241, 245, 249);
-  doc.roundedRect(14, y, 182, 24, 2, 2, 'F');
+  doc.roundedRect(PDF_MARGIN_L, y, PDF_CONTENT_W, 24, 2, 2, 'F');
   doc.setTextColor(30, 41, 59);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text(`FATURAMENTO BRUTO: R$ ${totalFrotaReceita.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 18, y + 8);
-  doc.text(`DESPESAS FIXAS: R$ ${totalFrotaFixas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 18, y + 17);
-  doc.text(`MANUTENÇÕES / EXTRAS: R$ ${(totalFrotaManut + totalFrotaExtras).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 108, y + 8);
+  doc.text(`FATURAMENTO BRUTO: R$ ${totalFrotaReceita.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, PDF_MARGIN_L + 4, y + 8, { maxWidth: 84 });
+  doc.text(`DESPESAS FIXAS: R$ ${totalFrotaFixas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, PDF_MARGIN_L + 4, y + 17, { maxWidth: 84 });
+  doc.text(`MANUTENÇÕES / EXTRAS: R$ ${(totalFrotaManut + totalFrotaExtras).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 108, y + 8, { maxWidth: 84 });
 
   if (totalFrotaLiquido >= 0) {
     doc.setTextColor(5, 150, 105);
   } else {
     doc.setTextColor(220, 38, 38);
   }
-  doc.setFontSize(10.5);
-  doc.text(`LUCRO LÍQUIDO REAL: R$ ${totalFrotaLiquido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 108, y + 17);
+  doc.setFontSize(10);
+  doc.text(`LUCRO LÍQUIDO REAL: R$ ${totalFrotaLiquido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 108, y + 17, { maxWidth: 84 });
 
   y += 32;
 
   // Table Header
-  doc.setFillColor(30, 41, 59);
-  doc.rect(14, y, 182, 8, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text('VEÍCULO / PLACA', 16, y + 5.5);
-  doc.text('MOTORISTA', 68, y + 5.5);
-  doc.text('RECEITA', 110, y + 5.5);
-  doc.text('CUSTO FIXO', 135, y + 5.5);
-  doc.text('MANUT/EXT', 160, y + 5.5);
-  doc.text('LÍQUIDO', 181, y + 5.5);
-
-  y += 8;
+  const drawTableHeader = () => {
+    doc.setFillColor(30, 41, 59);
+    doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, 8, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.text('VEÍCULO / PLACA', 17, y + 5.5);
+    doc.text('MOTORISTA', 66, y + 5.5);
+    doc.text('RECEITA', 127, y + 5.5, { align: 'right' });
+    doc.text('CUSTO FIXO', 150, y + 5.5, { align: 'right' });
+    doc.text('MANUT/EXT', 172, y + 5.5, { align: 'right' });
+    doc.text('LÍQUIDO', 193, y + 5.5, { align: 'right' });
+    y += 8;
+  };
+  drawTableHeader();
 
   rows.forEach((r, idx) => {
-    if (y > 270) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    const carLines = doc.splitTextToSize(r.car, 47) as string[];
+    const drvLines = doc.splitTextToSize(r.driver, 36) as string[];
+    const maxLines = Math.max(carLines.length, drvLines.length);
+    const rowH = Math.max(7.5, 3.6 + maxLines * 3.8);
+
+    if (y + rowH > PDF_MAX_Y) {
       doc.addPage();
-      y = 20;
+      y = 16;
+      drawTableHeader();
     }
     if (idx % 2 === 0) {
       doc.setFillColor(248, 250, 252);
-      doc.rect(14, y, 182, 7.5, 'F');
+      doc.rect(PDF_MARGIN_L, y, PDF_CONTENT_W, rowH, 'F');
     }
     doc.setTextColor(30, 41, 59);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
-    doc.text(r.car.substring(0, 27), 16, y + 5);
-    doc.text(r.driver.substring(0, 20), 68, y + 5);
-    doc.text(`R$ ${r.receita.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}`, 110, y + 5);
-    doc.text(`R$ ${r.fixas.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}`, 135, y + 5);
-    doc.text(`R$ ${r.manutMes.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}`, 160, y + 5);
+    carLines.forEach((cLine, cIdx) => {
+      doc.text(cLine, 17, y + 4.8 + cIdx * 3.8);
+    });
+    drvLines.forEach((dLine, dIdx) => {
+      doc.text(dLine, 66, y + 4.8 + dIdx * 3.8);
+    });
+    doc.text(`R$ ${r.receita.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}`, 127, y + 4.8, { align: 'right' });
+    doc.text(`R$ ${r.fixas.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}`, 150, y + 4.8, { align: 'right' });
+    doc.text(`R$ ${r.manutMes.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}`, 172, y + 4.8, { align: 'right' });
 
     doc.setFont('helvetica', 'bold');
     if (r.liquido >= 0) {
@@ -2661,8 +2992,8 @@ export async function generateExecutiveMonthlyPDF(
     } else {
       doc.setTextColor(220, 38, 38);
     }
-    doc.text(`R$ ${r.liquido.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}`, 180, y + 5);
-    y += 7.5;
+    doc.text(`R$ ${r.liquido.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}`, 193, y + 4.8, { align: 'right' });
+    y += rowH;
   });
 
   const pdfDataUrl = doc.output('datauristring');

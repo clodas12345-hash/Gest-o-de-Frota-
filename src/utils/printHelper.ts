@@ -40,8 +40,8 @@ function buildPrintableHtml(images: string[], title: string): string {
   <title>${title}</title>
   <style>
     @page {
-      size: auto;
-      margin: 6mm;
+      size: A4 portrait;
+      margin: 5mm;
     }
     *, *:before, *:after {
       box-sizing: border-box;
@@ -55,6 +55,7 @@ function buildPrintableHtml(images: string[], title: string): string {
     }
     .page-container {
       width: 100%;
+      max-width: 200mm;
       text-align: center;
       margin: 0 auto;
       padding: 0;
@@ -65,7 +66,10 @@ function buildPrintableHtml(images: string[], title: string): string {
     }
     img {
       max-width: 100%;
+      max-height: 284mm;
+      width: auto;
       height: auto;
+      object-fit: contain;
       display: block;
       margin: 0 auto;
       page-break-inside: avoid;

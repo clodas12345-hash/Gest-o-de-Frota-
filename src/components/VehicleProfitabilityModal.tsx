@@ -158,76 +158,88 @@ export const VehicleProfitabilityModal: React.FC<VehicleProfitabilityModalProps>
       format: 'a4'
     });
 
+    const marginL = 15;
+    const contentW = 180; // x: 15..195
+    const rightX = 195;
+
     const totalRemainingInstallments = (vehicle.financiamentoParcelasTotais || 0) - (vehicle.financiamentoParcelasPagas || 0);
     const financingBalance = (vehicle.financiamento || 0) * totalRemainingInstallments;
 
     // Header
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    const sub1Lines = doc.splitTextToSize(
+      `Veículo: ${vehicle.brand} ${vehicle.model} (${vehicle.plate}) | Motorista: ${vehicle.driver || 'Não informado'} | Período: ${viewMode === 'month' ? `${months[currentMonth]}/${currentYear}` : 'Histórico Total'}`,
+      contentW
+    ) as string[];
+    const sub2Lines = doc.splitTextToSize(
+      `Valor FIPE: R$ ${(vehicle.fipeValue || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} | Saldo Financiamento: R$ ${financingBalance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+      contentW
+    ) as string[];
+    const headerH = Math.max(38, 24 + (sub1Lines.length + sub2Lines.length) * 4.5 + 4);
+
     doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, 210, 40, 'F');
+    doc.rect(0, 0, 210, headerH, 'F');
 
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(16);
-    doc.text('DEMONSTRATIVO DE RESULTADO (DRE) DO VEÍCULO', 14, 15);
+    doc.setFontSize(15);
+    doc.text('DEMONSTRATIVO DE RESULTADO (DRE) DO VEÍCULO', marginL, 14, { maxWidth: contentW });
 
     doc.setFontSize(9);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(180, 190, 205);
-    doc.text(
-      `Veículo: ${vehicle.brand} ${vehicle.model} (${vehicle.plate}) | Motorista: ${vehicle.driver || 'Não informado'} | Período: ${viewMode === 'month' ? `${months[currentMonth]}/${currentYear}` : 'Histórico Total'}`,
-      14,
-      22
-    );
-    doc.text(`Valor FIPE: R$ ${(vehicle.fipeValue || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} | Saldo Financiamento: R$ ${financingBalance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 14, 28);
+    doc.text(sub1Lines, marginL, 22);
+    doc.text(sub2Lines, marginL, 22 + sub1Lines.length * 4.5 + 1.5);
 
-    let y = 48;
+    let y = headerH + 8;
 
     // Summary Cards Box
     doc.setFillColor(248, 250, 252);
-    doc.roundedRect(14, y, 182, 30, 2, 2, 'F');
+    doc.roundedRect(marginL, y, contentW, 30, 2, 2, 'F');
 
-    doc.setFontSize(9);
+    doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
-    doc.text('RECEITA TOTAL', 22, y + 8);
-    doc.text('CUSTOS & DESPESAS', 82, y + 8);
-    doc.text('LUCRO LÍQUIDO REAL', 142, y + 8);
+    doc.text('RECEITA TOTAL', marginL + 5, y + 8);
+    doc.text('CUSTOS & DESPESAS', marginL + 63, y + 8);
+    doc.text('LUCRO LÍQUIDO REAL', marginL + 121, y + 8);
 
-    doc.setFontSize(13);
+    doc.setFontSize(12);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(16, 185, 129);
-    doc.text(`R$ ${revenueTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 22, y + 17);
+    doc.text(`R$ ${revenueTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, marginL + 5, y + 17, { maxWidth: 54 });
 
     doc.setTextColor(225, 29, 72);
-    doc.text(`R$ ${totalExpenses.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 82, y + 17);
+    doc.text(`R$ ${totalExpenses.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, marginL + 63, y + 17, { maxWidth: 54 });
 
     if (netProfit >= 0) {
       doc.setTextColor(16, 185, 129);
     } else {
       doc.setTextColor(225, 29, 72);
     }
-    doc.text(`R$ ${netProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 142, y + 17);
+    doc.text(`R$ ${netProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, marginL + 121, y + 17, { maxWidth: 55 });
 
     doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Margem Líquida: ${marginPercent.toFixed(1)}%`, 142, y + 24);
+    doc.text(`Margem Líquida: ${marginPercent.toFixed(1)}%`, marginL + 121, y + 24);
 
-    y += 40;
+    y += 38;
 
     // Line Items Breakdown Table
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(30, 41, 59);
-    doc.text('DETALHAMENTO DE RECEITAS E DESPESAS', 14, y);
+    doc.text('DETALHAMENTO DE RECEITAS E DESPESAS', marginL, y);
     y += 6;
 
     // Table Header
     doc.setFillColor(226, 232, 240);
-    doc.rect(14, y, 182, 7, 'F');
+    doc.rect(marginL, y, contentW, 7, 'F');
     doc.setFontSize(8.5);
     doc.setTextColor(51, 65, 85);
-    doc.text('DESCRIÇÃO DO LANÇAMENTO', 18, y + 5);
+    doc.text('DESCRIÇÃO DO LANÇAMENTO', marginL + 3, y + 5);
     doc.text('CATEGORIA', 120, y + 5);
-    doc.text('VALOR (R$)', 165, y + 5);
+    doc.text('VALOR (R$)', rightX - 3, y + 5, { align: 'right' });
     y += 8;
 
     const items = [
@@ -241,42 +253,47 @@ export const VehicleProfitabilityModal: React.FC<VehicleProfitabilityModalProps>
     ];
 
     items.forEach((item, idx) => {
-      if (idx % 2 === 0) {
-        doc.setFillColor(248, 250, 252);
-        doc.rect(14, y - 2, 182, 6, 'F');
-      }
-
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
+      const descLines = doc.splitTextToSize(item.desc, 96) as string[];
+      const rowH = Math.max(6, 2.2 + descLines.length * 3.8);
+
+      if (idx % 2 === 0) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(marginL, y - 2, contentW, rowH, 'F');
+      }
+
       doc.setTextColor(30, 41, 59);
-      doc.text(item.desc, 18, y + 2.5);
+      descLines.forEach((dLine, dIdx) => {
+        doc.text(dLine, marginL + 3, y + 2.5 + dIdx * 3.8);
+      });
       doc.text(item.cat, 120, y + 2.5);
 
       if (item.isIncome) {
         doc.setTextColor(16, 185, 129);
-        doc.text(`+ R$ ${item.val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 165, y + 2.5);
+        doc.text(`+ R$ ${item.val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, rightX - 3, y + 2.5, { align: 'right' });
       } else {
         doc.setTextColor(225, 29, 72);
-        doc.text(`- R$ ${item.val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 165, y + 2.5);
+        doc.text(`- R$ ${item.val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, rightX - 3, y + 2.5, { align: 'right' });
       }
 
-      y += 6;
+      y += rowH;
     });
 
     // Total Line
     y += 4;
     doc.setFillColor(241, 245, 249);
-    doc.rect(14, y, 182, 8, 'F');
+    doc.rect(marginL, y, contentW, 8, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.setTextColor(30, 41, 59);
-    doc.text('LUCRO LÍQUIDO FINAL', 18, y + 5.5);
+    doc.text('LUCRO LÍQUIDO FINAL', marginL + 3, y + 5.5);
     if (netProfit >= 0) {
       doc.setTextColor(16, 185, 129);
-      doc.text(`+ R$ ${netProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 165, y + 5.5);
+      doc.text(`+ R$ ${netProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, rightX - 3, y + 5.5, { align: 'right' });
     } else {
       doc.setTextColor(225, 29, 72);
-      doc.text(`- R$ ${Math.abs(netProfit).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 165, y + 5.5);
+      doc.text(`- R$ ${Math.abs(netProfit).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, rightX - 3, y + 5.5, { align: 'right' });
     }
 
     doc.save(`dre_${vehicle.plate}_${viewMode === 'month' ? `${months[currentMonth]}_${currentYear}` : 'total'}.pdf`);

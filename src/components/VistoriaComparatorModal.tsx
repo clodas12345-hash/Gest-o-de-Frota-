@@ -77,63 +77,80 @@ export const VistoriaComparatorModal: React.FC<VistoriaComparatorModalProps> = (
         format: 'a4'
       });
 
+      const marginL = 15;
+      const contentW = 180; // x: 15..195
+      const rightX = 195;
+
       // Header
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      const subText = `Veículo: ${vehicle.brand} ${vehicle.model} | Placa: ${vehicle.plate} | Locatário: ${vehicle.driver || 'Não informado'}`;
+      const subLines = doc.splitTextToSize(subText, contentW) as string[];
+      const headerH = Math.max(32, 24 + subLines.length * 4.5);
+
       doc.setFillColor(15, 15, 20);
-      doc.rect(0, 0, 210, 32, 'F');
+      doc.rect(0, 0, 210, headerH, 'F');
 
       doc.setTextColor(255, 255, 255);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(16);
-      doc.text('RELATÓRIO COMPARATIVO DE VISTORIAS', 14, 15);
+      doc.setFontSize(15);
+      doc.text('RELATÓRIO COMPARATIVO DE VISTORIAS', marginL, 14, { maxWidth: contentW });
 
       doc.setFontSize(9);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(180, 180, 190);
-      doc.text(
-        `Veículo: ${vehicle.brand} ${vehicle.model} | Placa: ${vehicle.plate} | Locatário: ${vehicle.driver || 'Não informado'}`,
-        14,
-        24
-      );
+      doc.text(subLines, marginL, 22);
 
-      let y = 42;
+      let y = headerH + 8;
 
       // Overview box
+      const boxH = kmDelta > 0 ? 28 : 22;
       doc.setFillColor(245, 247, 250);
-      doc.roundedRect(14, y, 182, 22, 2, 2, 'F');
+      doc.roundedRect(marginL, y, contentW, boxH, 2, 2, 'F');
       doc.setTextColor(30, 30, 40);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(10);
-      doc.text(`VISTORIA INICIAL (A): ${vistoriaA.type || 'Vistoria'} (${vistoriaA.date})`, 18, y + 8);
-      doc.text(`VISTORIA COMPARADA (B): ${vistoriaB.type || 'Vistoria'} (${vistoriaB.date})`, 18, y + 16);
+      doc.setFontSize(9.5);
+      doc.text(`VISTORIA INICIAL (A): ${vistoriaA.type || 'Vistoria'} (${vistoriaA.date})`, marginL + 4, y + 8, { maxWidth: contentW - 8 });
+      doc.text(`VISTORIA COMPARADA (B): ${vistoriaB.type || 'Vistoria'} (${vistoriaB.date})`, marginL + 4, y + 15.5, { maxWidth: contentW - 8 });
 
       if (kmDelta > 0) {
         doc.setTextColor(16, 185, 129);
-        doc.text(`KM Rodados no Período: +${kmDelta.toLocaleString('pt-BR')} KM`, 115, y + 16);
+        doc.text(`KM Rodados no Período: +${kmDelta.toLocaleString('pt-BR')} KM`, marginL + 4, y + 23, { maxWidth: contentW - 8 });
       }
 
-      y += 30;
+      y += boxH + 8;
 
       // Checklist Comparison Table
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(11);
       doc.setTextColor(20, 20, 30);
-      doc.text('COMPARATIVO DO CHECKLIST DE ITENS', 14, y);
+      doc.text('COMPARATIVO DO CHECKLIST DE ITENS', marginL, y);
       y += 6;
 
       // Table header
-      doc.setFillColor(230, 235, 245);
-      doc.rect(14, y, 182, 7, 'F');
-      doc.setFontSize(8.5);
-      doc.setTextColor(50, 50, 60);
-      doc.text('ITEM INSPEÇÃO', 18, y + 5);
-      doc.text(`STATUS EM ${vistoriaA.date}`, 100, y + 5);
-      doc.text(`STATUS EM ${vistoriaB.date}`, 150, y + 5);
-      y += 8;
+      const drawTableHeader = () => {
+        doc.setFillColor(230, 235, 245);
+        doc.rect(marginL, y, contentW, 7, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.2);
+        doc.setTextColor(50, 50, 60);
+        doc.text('ITEM INSPEÇÃO', marginL + 3, y + 5);
+        doc.text(`STATUS EM ${vistoriaA.date}`, 100, y + 5, { maxWidth: 46 });
+        doc.text(`STATUS EM ${vistoriaB.date}`, 148, y + 5, { maxWidth: 45 });
+        y += 8;
+      };
+      drawTableHeader();
 
       allChecklistKeys.forEach((key, idx) => {
-        if (y > 270) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        const keyLines = doc.splitTextToSize(key, 78) as string[]; // 18..96 < 100
+        const rowH = Math.max(6, 2.2 + keyLines.length * 3.8);
+
+        if (y + rowH > 274) {
           doc.addPage();
-          y = 15;
+          y = 16;
+          drawTableHeader();
         }
 
         const isOkA = vistoriaA.checklist ? vistoriaA.checklist[key] : undefined;
@@ -141,13 +158,15 @@ export const VistoriaComparatorModal: React.FC<VistoriaComparatorModalProps> = (
 
         if (idx % 2 === 0) {
           doc.setFillColor(250, 250, 252);
-          doc.rect(14, y - 2, 182, 6, 'F');
+          doc.rect(marginL, y - 2, contentW, rowH, 'F');
         }
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8);
         doc.setTextColor(40, 40, 50);
-        doc.text(key, 18, y + 2.5);
+        keyLines.forEach((kLine, kIdx) => {
+          doc.text(kLine, marginL + 3, y + 2.5 + kIdx * 3.8);
+        });
 
         // Status A
         if (isOkA === true) {
@@ -164,34 +183,34 @@ export const VistoriaComparatorModal: React.FC<VistoriaComparatorModalProps> = (
         // Status B
         if (isOkB === true) {
           doc.setTextColor(16, 185, 129);
-          doc.text('[OK / APROVADO]', 150, y + 2.5);
+          doc.text('[OK / APROVADO]', 148, y + 2.5);
         } else if (isOkB === false) {
           doc.setTextColor(225, 29, 72);
-          doc.text('[PENDENTE / AVARIA]', 150, y + 2.5);
+          doc.text('[PENDENTE / AVARIA]', 148, y + 2.5);
         } else {
           doc.setTextColor(150, 150, 160);
-          doc.text('-', 150, y + 2.5);
+          doc.text('-', 148, y + 2.5);
         }
 
-        y += 6;
+        y += rowH;
       });
 
       // Photos side-by-side
       const maxPhotos = Math.max(vistoriaA.photos?.length || 0, vistoriaB.photos?.length || 0);
       if (maxPhotos > 0) {
         doc.addPage();
-        y = 15;
+        y = 16;
 
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(12);
         doc.setTextColor(20, 20, 30);
-        doc.text('REGISTRO FOTOGRÁFICO LADO A LADO', 14, y);
+        doc.text('REGISTRO FOTOGRÁFICO LADO A LADO', marginL, y);
         y += 8;
 
         for (let i = 0; i < maxPhotos; i++) {
           if (y > 210) {
             doc.addPage();
-            y = 15;
+            y = 16;
           }
 
           const photoA = vistoriaA.photos?.[i];
@@ -200,15 +219,15 @@ export const VistoriaComparatorModal: React.FC<VistoriaComparatorModalProps> = (
           doc.setFontSize(8.5);
           doc.setFont('helvetica', 'bold');
           doc.setTextColor(60, 60, 70);
-          doc.text(`Foto #${i + 1} - Inicial (${vistoriaA.date})`, 14, y);
-          doc.text(`Foto #${i + 1} - Comparada (${vistoriaB.date})`, 110, y);
+          doc.text(`Foto #${i + 1} - Inicial (${vistoriaA.date})`, marginL, y, { maxWidth: 85 });
+          doc.text(`Foto #${i + 1} - Comparada (${vistoriaB.date})`, 110, y, { maxWidth: rightX - 110 });
           y += 3;
 
           if (photoA) {
             const dataUrlA = await urlToDataUrl(photoA);
             if (dataUrlA) {
               try {
-                doc.addImage(dataUrlA.dataUrl, dataUrlA.format, 14, y, 85, 55);
+                doc.addImage(dataUrlA.dataUrl, dataUrlA.format, marginL, y, 85, 55);
               } catch (e) {}
             }
           }
@@ -235,8 +254,9 @@ export const VistoriaComparatorModal: React.FC<VistoriaComparatorModalProps> = (
         doc.setTextColor(150, 150, 160);
         doc.text(
           `Relatório comparativo gerado em ${new Date().toLocaleDateString('pt-BR')} - Página ${p} de ${totalPages}`,
-          14,
-          290
+          105,
+          287,
+          { align: 'center', maxWidth: contentW }
         );
       }
 
